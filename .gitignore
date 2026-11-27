@@ -1,6 +1,7 @@
 __pycache__/
 docs/
-Pipfile.lock
-users.db
+.venv/
+uv.lock
+data/users.db
 log
 *.sh

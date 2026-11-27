@@ -1,15 +1,19 @@
+from typing import Sequence
+import asyncio
 import aiosqlite
 import aiohttp
-import asyncio
-from datetime import date, timedelta
 import xml.etree.ElementTree as ET
+
+from datetime import date, timedelta
 from logging import Logger
 
-from utils import get_fasting, get_fasting_type, get_crowning, get_g_holyday
-from utils import DateDBError
+from domain.calendar import get_fasting, get_fasting_type, get_crowning, get_g_holyday
+from domain.errors import DateDBError
+from domain.ports import UserRepo, DaysRepo
 
+CHANNEL_DB_ID = 0
 
-class DB_handler:
+class SQLiteRepo:
     def __init__(self, db_name: str, logger: Logger):
         self.lock = asyncio.Lock()
         self.db_name = db_name
@@ -23,15 +27,15 @@ class DB_handler:
         await self.db.close()
 
 
-class User_DB_handler(DB_handler):
-    async def add_user(self, user_id: int, bot_type: int) -> bool:
+class UserDBRepo(SQLiteRepo, UserRepo):
+    async def add_user(self, user_id: int, platform: int) -> bool:
         async with self.lock:
             sql_req = "SELECT * FROM users WHERE id=? AND type=?"
-            cursor = await self.db.execute(sql_req, (user_id, bot_type))
+            cursor = await self.db.execute(sql_req, (user_id, platform))
             user = await cursor.fetchone()
             if user:
                 self._logger.debug(
-                    f"Try to add already existin user {user_id} in {bot_type}"
+                    f"Try to add already existin user {user_id} in {platform}"
                 )
                 return False
             sql_req = (
@@ -39,61 +43,75 @@ class User_DB_handler(DB_handler):
                 "VALUES (?, ?, ?, ?, ?, ?, ?)"
             )
             cursor = await self.db.execute(
-                sql_req, (user_id, bot_type, False, None, 3, None, None)
+                sql_req, (user_id, platform, False, None, 3, None, None)
             )
             await self.db.commit()
-            self._logger.debug(f"New user {user_id} in {bot_type} addded to DB")
+            self._logger.debug(f"New user {user_id} in {platform} addded to DB")
             return True
 
-    async def get_user_info(self, user_id: int, bot_type: int) -> dict:
+    async def get_user_info(self, user_id: int, platform: int) -> dict | None:
         async with self.lock:
             keys = ("id", "admin", "mailing", "timezone", "today", "tomorrow")
             sql_req = f"SELECT {','.join(keys)} FROM users WHERE id=? AND type=?"
-            async with self.db.execute(sql_req, (user_id, bot_type)) as cursor:
+            async with self.db.execute(sql_req, (user_id, platform)) as cursor:
                 user = await cursor.fetchone()
                 if not user:
                     return None
                 return dict(zip(keys, user))
 
+    async def get_channel_info(self, platform: int) -> dict | None:
+        return await self.get_user_info(CHANNEL_DB_ID, platform)
+
     async def _set_user_field(
-        self, user_id: int, bot_type: int, field_name: str, field_value: bool | int
+        self, user_id: int, platform: int, field_name: str, field_value: bool | int
     ) -> bool:
         async with self.lock:
             sql_req = "SELECT * FROM users WHERE id=? AND type=?"
-            cursor = await self.db.execute(sql_req, (user_id, bot_type))
+            cursor = await self.db.execute(sql_req, (user_id, platform))
             user = await cursor.fetchone()
             if not user:
-                self._logger.error(f"No user {user_id} in {bot_type} in DB")
+                self._logger.error(f"No user {user_id} in {platform} in DB")
                 return False
             sql_req = f"UPDATE users SET {field_name} = ? WHERE id=? AND type=?"
-            await self.db.execute(sql_req, (field_value, user_id, bot_type))
+            await self.db.execute(sql_req, (field_value, user_id, platform))
             await self.db.commit()
             self._logger.debug(
-                f"Update user {user_id} in {bot_type} {field_name} to {field_value}"
+                f"Update user {user_id} in {platform} {field_name} to {field_value}"
             )
             return True
 
     async def set_user_mailing(
-        self, user_id: int, bot_type: int, mailing: bool
+        self, user_id: int, platform: int, mailing: bool
     ) -> bool:
-        return await self._set_user_field(user_id, bot_type, "mailing", mailing)
+        return await self._set_user_field(user_id, platform, "mailing", mailing)
 
     async def set_user_timezone(
-        self, user_id: int, bot_type: int, timezone: int
+        self, user_id: int, platform: int, timezone: int
     ) -> bool:
-        return await self._set_user_field(user_id, bot_type, "timezone", timezone)
+        return await self._set_user_field(user_id, platform, "timezone", timezone)
+
+    async def set_channel_timezone(self, platform: int, timezone: int) -> bool:
+        return await self.set_user_timezone(CHANNEL_DB_ID, platform, timezone)
 
     async def set_user_today_time(
-        self, user_id: int, bot_type: int, today_time: int
+        self, user_id: int, platform: int, today_time: int
     ) -> bool:
-        return await self._set_user_field(user_id, bot_type, "today", today_time)
+        return await self._set_user_field(user_id, platform, "today", today_time)
+
+    async def set_channel_today_time(self, platform: int, today_time: int) -> bool:
+        return await self.set_user_today_time(CHANNEL_DB_ID, platform, today_time)
 
     async def set_user_tomorrow_time(
-        self, user_id: int, bot_type: int, tomorrow_time: int
+        self, user_id: int, platform: int, tomorrow_time: int
     ) -> bool:
-        return await self._set_user_field(user_id, bot_type, "tomorrow", tomorrow_time)
+        return await self._set_user_field(user_id, platform, "tomorrow", tomorrow_time)
 
-    async def _get_mailing_users(self, bot_type: int, mailing_type: str, hour_utc: int):
+    async def set_channel_tomorrow_time(self, platform: int, tomorrow_time: int) -> bool:
+        return await self.set_user_tomorrow_time(CHANNEL_DB_ID, platform, tomorrow_time)
+
+    async def _get_mailing_users(
+            self, platform: int, mailing_type: str, hour_utc: int
+            ) -> tuple:
         async with self.lock:
             keys = (
                 "id",
@@ -103,43 +121,47 @@ class User_DB_handler(DB_handler):
                 f"SELECT {','.join(keys)} FROM users "
                 f'WHERE type=? AND mailing=? AND {mailing_type}=?'
             )
-            async with self.db.execute(sql_req, (bot_type, True, hour_utc)) as cursor:
+            async with self.db.execute(sql_req, (platform, True, hour_utc)) as cursor:
                 users = await cursor.fetchall()
                 if len(users) == 0:
                     return tuple()
                 return tuple(dict(zip(keys, user)) for user in users)
 
-    async def get_today_mailing_users(self, bot_type: int, hour_utc: int):
-        return await self._get_mailing_users(bot_type, "today", hour_utc)
+    async def get_today_mailing_users(
+            self, platform: int, hour_utc: int
+            ) -> tuple:
+        return await self._get_mailing_users(platform, "today", hour_utc)
 
-    async def get_tomorrow_mailing_users(self, bot_type: int, hour_utc: int):
-        return await self._get_mailing_users(bot_type, "tomorrow", hour_utc)
+    async def get_tomorrow_mailing_users(
+            self, platform: int, hour_utc: int
+            ) -> tuple:
+        return await self._get_mailing_users(platform, "tomorrow", hour_utc)
 
-    async def get_users(self, bot_type: int) -> list:
+    async def get_users(self, platform: int) -> tuple:
         async with self.lock:
             keys = ("id", "mailing", "timezone", "today", "tomorrow")
             sql_req = f"SELECT {','.join(keys)} FROM users WHERE type=?"
-            async with self.db.execute(sql_req, (bot_type,)) as cursor:
+            async with self.db.execute(sql_req, (platform,)) as cursor:
                 users = await cursor.fetchall()
                 if len(users) == 0:
                     return tuple()
                 return tuple(dict(zip(keys, user)) for user in users)
 
 
-class Days_DB_handler(DB_handler):
-    def __init__(self, **kwargs):
-        super().__init__(**kwargs)
+class DaysDBRepo(SQLiteRepo, DaysRepo):
+    def __init__(self, db_name: str, logger: Logger):
+        super().__init__(db_name=db_name, logger=logger)
         self._limit = 5
-        self._days_cache = {}
-        self._saints_cache = {}
+        self._days_cache: dict[date, tuple]  = {}
+        self._saints_cache: dict[date, tuple]  = {}
         
     async def __aenter__(self):
-        await DB_handler.__aenter__(self)
+        await SQLiteRepo.__aenter__(self)
         sql_req = "SELECT current FROM year"
         async with self.db.execute(sql_req) as cursor:
             self._table_year = (await cursor.fetchone())[0]
 
-    async def fill_daytable(self):
+    async def fill_daytable(self) -> None:
         """
         Обновить данные в days
         """
@@ -171,14 +193,23 @@ class Days_DB_handler(DB_handler):
                     calendar = (await response.read()).decode()
             root = ET.fromstring(calendar)
             xmldays = root.find("days")
+            if xmldays is None:
+                self._logger.error(
+                    f"No days in XML calendar"
+                )
+                return
             for day in xmldays:
                 # В XML теги <days>:
                 #     d - дата в формате ММ.ДД.
                 #     t - тип записи: см. workday_types
                 #     h - ссылкой на идентификатор праздника из <holidays>.
                 #     f - дата с которой был перенесен выходной день в формате ММ.ДД
-                xml_date = day.get("d").split(".")
-                holydays[int(xml_date[0]) * 100 + int(xml_date[1])] = int(day.get("t"))
+                d_attr = day.get("d")
+                t_attr = day.get("t")
+                if d_attr is None or t_attr is None:
+                    continue
+                xml_date = d_attr.split(".")
+                holydays[int(xml_date[0]) * 100 + int(xml_date[1])] = int(t_attr)
                 self._logger.debug(f"Get days: {holydays}")
             # Заполнить даты в календаре на год
             all_days = []
@@ -266,8 +297,7 @@ class Days_DB_handler(DB_handler):
             # 2260 - ближайшее вс к 3 октября
         except Exception as e:
             self._logger.error(
-                f"Some exception while updatiing days\n"
-                f'\t"{e}" on {e.__traceback__.tb_lineno}'
+                f"Some exception while updatiing days\n\t{e}", exc_info=True
             )
             return
         else:
@@ -296,10 +326,10 @@ class Days_DB_handler(DB_handler):
                 return day
         except Exception as e:
             self._logger.error(
-                f"Some exception while get {day_date} info from days\n"
-                f'\t"{e}" on {e.__traceback__.tb_lineno}'
+                f"Some exception while get {day_date} info from days\n\t{e}",
+                exc_info=True
             )
-            return None
+            return tuple()
 
     async def get_saints(self, day_date: date) -> tuple:
         if day_date in self._saints_cache:
@@ -314,8 +344,8 @@ class Days_DB_handler(DB_handler):
                 return saints
         except Exception as e:
             self._logger.error(
-                f"Some exception while get {day_date} info from saints\n"
-                f'\t"{e}" on {e.__traceback__.tb_lineno}'
+                f"Some exception while get {day_date} info from saints\n\t{e}",
+                exc_info=True
             )
             return tuple()
 
@@ -327,12 +357,12 @@ class Days_DB_handler(DB_handler):
                 return tuple(saint)
         except Exception as e:
             self._logger.error(
-                f"Some exception while get saint {saint_id} info from saints\n"
-                f'\t"{e}" on {e.__traceback__.tb_lineno}'
+                f"Some exception while get saint {saint_id} info from saints\n\t{e}",
+                exc_info=True
             )
             return tuple()
 
-    def _month_conversion(self, day_date: date):
+    def _month_conversion(self, day_date: date) -> int:
         if day_date.year != self._table_year:
             if day_date.month == 12 and day_date.day in range(28, 32):
                 return -1
@@ -341,7 +371,9 @@ class Days_DB_handler(DB_handler):
         else:
             return day_date.month
         
-    def _cache(self, day_date: date, day: tuple = [], saints: tuple = []):
+    def _cache(
+            self, day_date: date, day: tuple = tuple(), saints: tuple = tuple()
+            ) -> None:
         if day:
             cache = self._days_cache
             data = day

@@ -1,35 +1,5 @@
 from datetime import date, timedelta
 from dateutil import easter
-import asyncio
-from enum import Enum
-
-
-class Days(Enum):
-    YESTERDAY = -1
-    TODAY = 0
-    TOMMOROW = 1
-    ERROR = 2
-
-
-class BotType(Enum):
-    VK = 0
-    TG = 1
-
-
-class MesyaceslovError(Exception):
-    pass
-
-
-class ZeroInDate(MesyaceslovError):
-    pass
-
-
-class DateDBError(MesyaceslovError):
-    pass
-
-
-class InitError(MesyaceslovError):
-    pass
 
 
 def get_fasting_detailed(day_date: date, cur_year: int) -> int:

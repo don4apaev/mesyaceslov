@@ -1,11 +1,18 @@
+#TODO
+#Учесть, что может быть 2 рассылки пользователям и создать общую очередь limit_count
+ 
 from vkbottle.bot import Bot, MessageEvent, rules
 from vkbottle import Keyboard, Text, Callback, GroupEventType, API
 from asyncio import sleep
+from logging import Logger
 
-from utils import Days, BotType
-import bot as B
+from domain.models import PlatformType, Days
+from domain.models import hours_ending, parse_mailing_time, parse_tz, make_timezone_info, make_mailing_info
+from domain.ports import Notifier, UserRepo
+from application.answer_query import AnswerQuery
+from infrastructure.decorators import except_log
+import domain.messages as MES
 
-WALL_DB_ID = 0
 CMD_START = ("Начать", "Start")
 CMD_HELP = "Помощь"
 CMD_MENU = (
@@ -42,38 +49,47 @@ BTN_ML_TIME_SET = "MLNG_time"
 BTN_ON = "on"
 BTN_OFF = "off"
 
-class VK_Sender(B.Bot_Sender):
-    def __init__(self, bot_token, api_token, group_id, **kwargs):
-        super().__init__(**kwargs)
-        self._db_type = BotType.VK.value
+class VKNotifier(Notifier):
+    platform = PlatformType.VK.value
+
+    def __init__(self,
+            bot_token: str,
+            api_token: str,
+            group_id: int, 
+            users: UserRepo,
+            answer_query: AnswerQuery,
+            logger: Logger):
         self._bot = Bot(token=bot_token)
         self._api = API(api_token)
         self._group_id = group_id
-        self._user_inreract = {}
+        self._users = users
+        self._answer_query = answer_query
+        self._logger = logger  
+        self._user_inreract: dict[int, dict] = {}
 
         @self._bot.on.message(
             func=lambda m: m.text.endswith(CMD_START) or m.text.startswith(CMD_START)
         )
-        @B.Bot_Sender.except_log
+        @except_log
         async def welcome_send(message):
             """
             Начало работы с ботом: оповещение и опрос
             """
             self._logger.info(f"New VK user {message.peer_id}")
-            if await self._db_handler.add_user(message.peer_id, self._db_type):
+            if await self._users.add_user(message.peer_id, VKNotifier.platform):
                 if message.peer_id < 2000000000:
                     keyboard = Keyboard(one_time=False)
                 else:
                     keyboard = Keyboard(one_time=True)
                 self._add_menu_buttons(keyboard)
                 await message.answer(
-                    B.Hello_to.format(CMD_TODAY, CMD_YESTERDAY, CMD_TOMORROW),
+                    MES.Hello_to.format(CMD_TODAY, CMD_YESTERDAY, CMD_TOMORROW),
                     keyboard=keyboard,
                 )
                 keyboard = Keyboard(inline=True)
-                keyboard.add(Callback(B.Btn_as_is, payload={"cmd": BTN_CANCEL}))
+                keyboard.add(Callback(MES.Btn_as_is, payload={"cmd": BTN_CANCEL}))
                 repl = await message.answer(
-                    B.First_quest.format("\N{GLOBE WITH MERIDIANS}" + CMD_TIMEZONE),
+                    MES.First_quest.format("\N{GLOBE WITH MERIDIANS}" + CMD_TIMEZONE),
                     keyboard=keyboard,
                 )
                 self._user_inreract[message.peer_id] = {
@@ -81,17 +97,17 @@ class VK_Sender(B.Bot_Sender):
                     "msg": repl.conversation_message_id,
                 }
             else:
-                user = await self._db_handler.get_user_info(
-                    message.peer_id, self._db_type
+                user = await self._users.get_user_info(
+                    message.peer_id, VKNotifier.platform
                 )
-                text = B.Already + "\n" + self._make_timezone_info(user)
-                text += "\n" + self._make_mailing_info(user)
+                text = MES.Already + "\n" + make_timezone_info(user)
+                text += "\n" + make_mailing_info(user)
                 await message.answer(text)
 
         @self._bot.on.message(
             func=lambda m: m.text.endswith(CMD_MENU) or m.text.startswith(CMD_MENU)
         )
-        @B.Bot_Sender.except_log
+        @except_log
         async def help_send(message):
             """
             Подсказка - вывод доступных команд
@@ -102,7 +118,7 @@ class VK_Sender(B.Bot_Sender):
                 keyboard = Keyboard(one_time=True)
             self._add_menu_buttons(keyboard)
             await message.answer(
-                B.Help.format(
+                MES.Help.format(
                     "\N{HOURGLASS}" + CMD_YESTERDAY,
                     "\N{CALENDAR}" + CMD_TODAY,
                     "\N{CRYSTAL BALL}" + CMD_TOMORROW,
@@ -111,33 +127,33 @@ class VK_Sender(B.Bot_Sender):
                 ),
                 keyboard=keyboard,
             )
-            if user := await self._db_handler.get_user_info(
-                message.peer_id, self._db_type
+            if user := await self._users.get_user_info(
+                message.peer_id, VKNotifier.platform
             ):
                 if user["admin"] == True:
                     await message.answer(
-                        B.Admin_help.format(
+                        MES.Admin_help.format(
                             " или ".join([f"\"{cmd}\"" for cmd in CMD_STAT]),
                             CMD_TO_ALL, CMD_TO_WALL
-                        ) + '\n\n' + B.Post_help.format(
+                        ) + '\n\n' + MES.Post_help.format(
                             CMD_WALL, CMD_WALL_TIMEZONE, 
                             CMD_WALL_TODAY, CMD_WALL_TOMORROW
                         )
                     )
 
         @self._bot.on.private_message(text=CMD_STAT)
-        @B.Bot_Sender.except_log
+        @except_log
         async def stat_send(message):
             """
             Статистика по боту
             """
-            text = B.Unknown
+            text = MES.Unknown
             # Только если пользователь существует и администратор
-            if user := await self._db_handler.get_user_info(
-                message.peer_id, self._db_type
+            if user := await self._users.get_user_info(
+                message.peer_id, VKNotifier.platform
             ):
                 if user["admin"] == True:
-                    all_users = await self._db_handler.get_users(self._db_type)
+                    all_users = await self._users.get_users(VKNotifier.platform)
                     p_count, g_count = [0, 0], [0, 0]
                     for u in all_users:
                         if u["id"] < 2000000000:
@@ -147,25 +163,25 @@ class VK_Sender(B.Bot_Sender):
                         counter[0] += 1
                         if u["mailing"]:
                             counter[1] += 1
-                    text = B.Statistic.format(
+                    text = MES.Statistic.format(
                         p_count[0], p_count[1], g_count[0], g_count[1]
                     )
             await message.reply(text)
 
         @self._bot.on.private_message(func=lambda m: m.text.startswith(CMD_TO_ALL))
-        @B.Bot_Sender.except_log
+        @except_log
         async def send_from_admin_to_all(message):
             """
             Статистика по боту
             """
-            text = B.Unknown
+            text = MES.Unknown
             # Только если пользователь существует и администратор
-            if user := await self._db_handler.get_user_info(
-                message.peer_id, self._db_type
+            if user := await self._users.get_user_info(
+                message.peer_id, VKNotifier.platform
             ):
                 if user["admin"] == True:
                     text_to_all = message.text.removeprefix(CMD_TO_ALL)
-                    all_users = await self._db_handler.get_users(self._db_type)
+                    all_users = await self._users.get_users(VKNotifier.platform)
                     bad = []
                     ok = 0
                     limit_count = 0
@@ -187,27 +203,26 @@ class VK_Sender(B.Bot_Sender):
                             self._logger.debug(f"Send broadcast to VK user {u['id']}")
                         finally:
                             limit_count += 1
-                    text = B.Broadcast_ok.format(ok)
+                    text = MES.Broadcast_ok.format(ok)
                     if len(bad):
-                        text += B.Broadcast_bad.format(len(bad), ', '.join(bad))
+                        text += MES.Broadcast_bad.format(len(bad), ', '.join(bad))
             await message.reply(text)
 
         @self._bot.on.private_message(func=lambda m: m.text.startswith(CMD_WALL))
-        @B.Bot_Sender.except_log
+        @except_log
         async def wall_edit(message):
             """
             Управление публикациями на стене
             """
-            text = B.Unknown
+            text = MES.Unknown
             # Только если пользователь существует и администратор
-            if user := await self._db_handler.get_user_info(
-                message.peer_id, self._db_type
+            if user := await self._users.get_user_info(
+                message.peer_id, VKNotifier.platform
             ):
                 if user["admin"] == True:
                     subcmd = message.text.removeprefix(CMD_WALL)
-                    wall = await self._db_handler.get_user_info(
-                            WALL_DB_ID,
-                            self._db_type
+                    wall = await self._users.get_channel_info(
+                            VKNotifier.platform
                         )
                     if subcmd == '':
                         # Только запрос - вернуть настройки
@@ -218,36 +233,35 @@ class VK_Sender(B.Bot_Sender):
                             tz_suf = f"+{tz}."
                         else:
                             tz_suf = "."
-                        text = B.Post_tz.format(tz_suf)
+                        text = MES.Post_tz.format(tz_suf)
                         if wall["today"] is not None:
                             time = (wall["today"] + wall["timezone"]) % 24
-                            td_suf = B.Mailing_info_time_on.format(
+                            td_suf = MES.Mailing_info_time_on.format(
                                 time,
-                                self._hours_ending(time)
+                                hours_ending(time)
                             )
                         else:
-                            td_suf = B.Mailing_info_time_off
-                        text += "\n" + B.Post_today.format(td_suf)
+                            td_suf = MES.Mailing_info_time_off
+                        text += "\n" + MES.Post_today.format(td_suf)
                         if wall["tomorrow"] is not None:
                             time = (wall["tomorrow"] + wall["timezone"]) % 24
-                            tm_suf = B.Mailing_info_time_on.format(
+                            tm_suf = MES.Mailing_info_time_on.format(
                                 time,
-                                self._hours_ending(time)
+                                hours_ending(time)
                             )
                         else:
-                            tm_suf = B.Mailing_info_time_off
-                        text += "\n" + B.Post_tomorrow.format(tm_suf)
+                            tm_suf = MES.Mailing_info_time_off
+                        text += "\n" + MES.Post_tomorrow.format(tm_suf)
                     elif subcmd.startswith(CMD_WALL_TIMEZONE):
                         # Редактирование часового пояса
                         val = subcmd.removeprefix(CMD_WALL_TIMEZONE)
-                        tz = self._parse_tz(val)
+                        tz = parse_tz(val)
                         if tz is None:
-                            text = B.Post_tz_error.format(val)
+                            text = MES.Post_tz_error.format(val)
                         else:
                             timezone = tz + 3
-                            await self._db_handler.set_user_timezone(
-                                WALL_DB_ID,
-                                self._db_type,
+                            await self._users.set_channel_timezone(
+                                VKNotifier.platform,
                                 timezone
                             )
                             if tz < 0:
@@ -256,54 +270,52 @@ class VK_Sender(B.Bot_Sender):
                                 tz_suf = f"+{tz}."
                             else:
                                 tz_suf = "."
-                            text = B.Post_tz.format(tz_suf)
+                            text = MES.Post_tz.format(tz_suf)
                     elif subcmd.startswith(CMD_WALL_TODAY):
                         # Редактирование публикации святых на сегодня
                         val = subcmd.removeprefix(CMD_WALL_TODAY)
-                        time = self._parse_mailing_time(val)
+                        time = parse_mailing_time(val)
                         if time is None:
                             db_time = time
                         else:
                             db_time = (time - wall["timezone"]) % 24
-                        await self._db_handler.set_user_today_time(
-                            WALL_DB_ID,
-                            self._db_type,
+                        await self._users.set_channel_today_time(
+                            VKNotifier.platform,
                             db_time
                         )
                         if time is not None:
-                            td_suf = B.Mailing_info_time_on.format(
+                            td_suf = MES.Mailing_info_time_on.format(
                                 time,
-                                self._hours_ending(time)
+                                hours_ending(time)
                             )
                         else:
-                            td_suf = B.Mailing_info_time_off
-                        text = B.Post_today.format(td_suf)
+                            td_suf = MES.Mailing_info_time_off
+                        text = MES.Post_today.format(td_suf)
                     elif subcmd.startswith(CMD_WALL_TOMORROW):
                         # Редактирование публикации святых на сегодня
                         val = subcmd.removeprefix(CMD_WALL_TOMORROW)
-                        time = self._parse_mailing_time(val)
+                        time = parse_mailing_time(val)
                         if time is None:
                             db_time = time
                         else:
                             db_time = (time - wall["timezone"]) % 24
-                        await self._db_handler.set_user_tomorrow_time(
-                            WALL_DB_ID,
-                            self._db_type,
+                        await self._users.set_channel_tomorrow_time(
+                            VKNotifier.platform,
                             db_time
                         )
                         if time is not None:
-                            tm_suf = B.Mailing_info_time_on.format(
+                            tm_suf = MES.Mailing_info_time_on.format(
                                 time,
-                                self._hours_ending(time)
+                                hours_ending(time)
                             )
                         else:
-                            tm_suf = B.Mailing_info_time_off
-                        text = B.Post_tomorrow.format(tm_suf)
+                            tm_suf = MES.Mailing_info_time_off
+                        text = MES.Post_tomorrow.format(tm_suf)
                     else:
                         # Ошибка распознавания
                         text = (
-                            B.Post_parse_error.format(subcmd) + '\n\n' + 
-                            B.Post_help.format(
+                            MES.Post_parse_error.format(subcmd) + '\n\n' + 
+                            MES.Post_help.format(
                                 CMD_WALL, CMD_WALL_TIMEZONE, 
                                 CMD_WALL_TODAY, CMD_WALL_TOMORROW
                             )
@@ -311,15 +323,15 @@ class VK_Sender(B.Bot_Sender):
             await message.reply(text)
 
         @self._bot.on.private_message(func=lambda m: m.text.startswith(CMD_TO_WALL))
-        @B.Bot_Sender.except_log
+        @except_log
         async def post_from_admin_to_wall(message):
             """
             Управление публикациями на стене
             """
-            text = B.Unknown
+            text = MES.Unknown
             # Только если пользователь существует и администратор
-            if user := await self._db_handler.get_user_info(
-                message.peer_id, self._db_type
+            if user := await self._users.get_user_info(
+                message.peer_id, VKNotifier.platform
             ):
                 if user["admin"] == True:
                     text_to_wall = message.text.removeprefix(CMD_TO_WALL)
@@ -330,10 +342,10 @@ class VK_Sender(B.Bot_Sender):
                             owner_id=self._group_id
                         )
                     except Exception as e:
-                        text = B.Post_error.format(e)
+                        text = MES.Post_error.format(e)
                         self._logger.info(f'VK wall posting error: {e}')
                     else:
-                        text = B.Post_success
+                        text = MES.Post_success
                         self._logger.debug(text)
             await message.reply(text)
 
@@ -350,78 +362,88 @@ class VK_Sender(B.Bot_Sender):
                 )
             )
         )
-        @B.Bot_Sender.except_log
+        @except_log
         async def slovo_reply_commands(message):
             """
             Обработка команд /today, /tomorrow, /yesterday - показать кнопки
             """
-            text = B.Day_quest
-            if message.text.find(CMD_YESTERDAY) >= 0:
-                cmd = CMD_YESTERDAY
-            elif message.text.find(CMD_TOMORROW) >= 0:
-                cmd = CMD_TOMORROW
-            else:
-                cmd = CMD_TODAY
-            # Назначаем кнопки
-            keyboard = Keyboard(inline=True)
-            keyboard.add(Callback(B.Btn_signs, payload={"cmd": BTN_SIGN, "day": cmd}))
-            keyboard.row()
-            keyboard.add(Callback(B.Btn_saints, payload={"cmd": BTN_HOLY, "day": cmd}))
-            await message.answer(text, keyboard=keyboard)
+            text = MES.Day_quest
+        #     if message.text.find(CMD_YESTERDAY) >= 0:
+        #         cmd = CMD_YESTERDAY
+        #     elif message.text.find(CMD_TOMORROW) >= 0:
+        #         cmd = CMD_TOMORROW
+        #     else:
+        #         cmd = CMD_TODAY
+        #     # Назначаем кнопки
+        #     keyboard = Keyboard(inline=True)
+        #     keyboard.add(Callback(MES.Btn_signs, payload={"cmd": BTN_SIGN, "day": cmd}))
+        #     keyboard.row()
+        #     keyboard.add(Callback(MES.Btn_saints, payload={"cmd": BTN_HOLY, "day": cmd}))
+        #     await message.answer(text, keyboard=keyboard)
 
-        @self._bot.on.raw_event(
-            GroupEventType.MESSAGE_EVENT,
-            MessageEvent,
-            rules.FuncRule(lambda m: m.payload.get("cmd") in (BTN_SIGN, BTN_HOLY)),
-        )
-        @B.Bot_Sender.except_log
-        async def slovo_send_by_request(event):
-            """
-            Обработка команд /today, /tomorrow, /yesterday - результат нажатия кнопки
-            """
-            # Получаем часовой пояс пользователя
-            user = await self._db_handler.get_user_info(event.user_id, self._db_type)
+        # @self._bot.on.raw_event(
+        #     GroupEventType.MESSAGE_EVENT,
+        #     MessageEvent,
+        #     rules.FuncRule(lambda m: m.payload.get("cmd") in (BTN_SIGN, BTN_HOLY)),
+        # )
+        # @except_log
+        # async def slovo_send_by_request(event):
+        #     """
+        #     Обработка команд /today, /tomorrow, /yesterday - результат нажатия кнопки
+        #     """
+        #     # Получаем часовой пояс пользователя
+        #     user = await self._users.get_user_info(event.user_id, VKNotifier.platform)
+            user_id = message.peer_id
+            user = await self._users.get_user_info(user_id, VKNotifier.platform)
             if user is None:
                 user = {"timezone": 0}
-            # Получаем запрашиваемый день
-            if event.payload["day"] == CMD_YESTERDAY:
+        #     # Получаем запрашиваемый день
+        #     if event.payload["day"] == CMD_YESTERDAY:
+        #         day = Days.YESTERDAY
+        #     elif event.payload["day"] == CMD_TOMORROW:
+        #         day = Days.TOMMOROW
+        #     else:
+        #         day = Days.TODAY
+        #     # Получаем Слово на день
+        #     if event.payload["cmd"] == BTN_SIGN:
+        #         text_func = self._ms_producer.make_sign
+        #     else:
+        #         text_func = self._ms_producer.make_holy
+
+            if message.text.find(CMD_YESTERDAY) >= 0:
                 day = Days.YESTERDAY
-            elif event.payload["day"] == CMD_TOMORROW:
+            elif message.text.find(CMD_TOMORROW) >= 0:
                 day = Days.TOMMOROW
             else:
                 day = Days.TODAY
-            # Получаем Слово на день
-            if event.payload["cmd"] == BTN_SIGN:
-                text_func = self._ms_producer.make_sign
-            else:
-                text_func = self._ms_producer.make_holy
-            text = (await text_func(user, day))
+            text = await self._answer_query.execute(user, day)
             text = self._strip_text(text)
             # Отредактировать сообщение
-            await event.edit_message(text)
-            self._logger.debug(f"Send Slovo for request of VK user {event.user_id}")
+            # await event.edit_message(text)
+            await message.answer(text)
+            self._logger.debug(f"Send Slovo for request of VK user {user_id}")
 
         @self._bot.on.message(
             func=lambda m: m.text.endswith(CMD_TIMEZONE)
             or m.text.startswith(("\N{GLOBE WITH MERIDIANS}", CMD_TIMEZONE))
         )
-        @B.Bot_Sender.except_log
+        @except_log
         async def timezone_start_choice(message):
             """
             Обработка команды /timezone - спросить, что делаем
             """
             keyboard = None
-            if user := await self._db_handler.get_user_info(
-                message.peer_id, self._db_type
+            if user := await self._users.get_user_info(
+                message.peer_id, VKNotifier.platform
             ):
-                text = B.TZ_promt
-                text += self._make_timezone_info(user)
-                text += B.TZ_quest
+                text = MES.TZ_promt
+                text += make_timezone_info(user)
+                text += MES.TZ_quest
                 keyboard = Keyboard(inline=True)
-                keyboard.add(Callback(B.Btn_change, payload={"cmd": BTN_TZ_CHANGE}))
-                keyboard.add(Callback(B.Btn_nothing, payload={"cmd": BTN_CANCEL}))
+                keyboard.add(Callback(MES.Btn_change, payload={"cmd": BTN_TZ_CHANGE}))
+                keyboard.add(Callback(MES.Btn_nothing, payload={"cmd": BTN_CANCEL}))
             else:
-                text = B.Error
+                text = MES.Error
             await message.answer(text, keyboard=keyboard)
 
         @self._bot.on.raw_event(
@@ -429,7 +451,7 @@ class VK_Sender(B.Bot_Sender):
             MessageEvent,
             rules.PayloadRule({"cmd": BTN_TZ_CHANGE}),
         )
-        @B.Bot_Sender.except_log
+        @except_log
         async def timezone_change(event):
             """
             Обработка команды /timezone - запросить и ожидать ввод
@@ -444,9 +466,9 @@ class VK_Sender(B.Bot_Sender):
                 )
             )["response"]["items"][0]
             text = message["text"][: message["text"].rindex("\n")]
-            text += B.TZ_quest
+            text += MES.TZ_quest
             keyboard = Keyboard(inline=True)
-            keyboard.add(Callback(B.Btn_undo, payload={"cmd": BTN_CANCEL}))
+            keyboard.add(Callback(MES.Btn_undo, payload={"cmd": BTN_CANCEL}))
             # Запомнить пользователя
             self._user_inreract[event.peer_id] = {
                 "type": 1,
@@ -458,43 +480,43 @@ class VK_Sender(B.Bot_Sender):
             func=lambda m: m.text.endswith(CMD_MAILING)
             or m.text.startswith(("\N{ENVELOPE}", CMD_MAILING))
         )
-        @B.Bot_Sender.except_log
+        @except_log
         async def mailing_start_choice(message):
             """
             Обработка команды /mailing - спросить, что делаем
             """
             text, keyboard = await self._make_mailing_choice(message.peer_id)
             if keyboard:
-                text += B.Mailin_first_quest
+                text += MES.Mailin_first_quest
             await message.answer(text, keyboard=keyboard)
 
         @self._bot.on.raw_event(
             GroupEventType.MESSAGE_EVENT,
             MessageEvent,
-            rules.FuncRule(lambda m: m.payload.get("cmd") == BTN_ML_TURN_TO),
+            rules.FuncRule(lambda m: isinstance(m.payload, dict) and m.payload.get("cmd") == BTN_ML_TURN_TO),
         )
-        @B.Bot_Sender.except_log
+        @except_log
         async def mailing_turn(event):
             """
             Обработка команды /mailing - переключить и запросить дальнейшие действия
             """
             turn_to = True if event.payload["set"] == BTN_ON else False
-            if await self._db_handler.set_user_mailing(
-                event.peer_id, self._db_type, turn_to
+            if await self._users.set_user_mailing(
+                event.peer_id, VKNotifier.platform, turn_to
             ):
                 text, keyboard = await self._make_mailing_choice(event.peer_id)
-                text += B.Mailin_second_quest
+                text += MES.Mailin_second_quest
             else:
-                text = B.Error
+                text = MES.Error
                 keyboard = None
             await event.edit_message(text, keyboard=keyboard)
 
         @self._bot.on.raw_event(
             GroupEventType.MESSAGE_EVENT,
             MessageEvent,
-            rules.FuncRule(lambda m: m.payload.get("cmd") == BTN_ML_TIME_EDIT),
+            rules.FuncRule(lambda m: isinstance(m.payload, dict) and m.payload.get("cmd") == BTN_ML_TIME_EDIT),
         )
-        @B.Bot_Sender.except_log
+        @except_log
         async def mailing_edit_choice(event):
             """event.peer_id
             Обработка команды /mailing - запросить дальнейшие действия с рассылкой
@@ -509,17 +531,17 @@ class VK_Sender(B.Bot_Sender):
                 )
             )["response"]["items"][0]
             text = message["text"][: message["text"].rindex("\n")]
-            text += B.Mailing_time_first_quest.format(
-                B.Mailing_time_next
+            text += MES.Mailing_time_first_quest.format(
+                MES.Mailing_time_next
                 if event.payload["type"] == BTN_ML_TOMORROW
-                else B.Mailing_time_now
+                else MES.Mailing_time_now
             )
             keyboard = Keyboard(inline=True)
-            user = await self._db_handler.get_user_info(event.peer_id, self._db_type)
+            user = await self._users.get_user_info(event.peer_id, VKNotifier.platform)
             if user[event.payload["type"]] is None:
                 keyboard.add(
                     Callback(
-                        B.Btn_on_time,
+                        MES.Btn_on_time,
                         payload={
                             "cmd": BTN_ML_TIME_SET,
                             "type": event.payload["type"],
@@ -530,7 +552,7 @@ class VK_Sender(B.Bot_Sender):
             else:
                 keyboard.add(
                     Callback(
-                        B.Btn_chn_time,
+                        MES.Btn_chn_time,
                         payload={
                             "cmd": BTN_ML_TIME_SET,
                             "type": event.payload["type"],
@@ -541,7 +563,7 @@ class VK_Sender(B.Bot_Sender):
                 keyboard.row()
                 keyboard.add(
                     Callback(
-                        B.Btn_off_time,
+                        MES.Btn_off_time,
                         payload={
                             "cmd": BTN_ML_TIME_SET,
                             "type": event.payload["type"],
@@ -550,7 +572,7 @@ class VK_Sender(B.Bot_Sender):
                     )
                 )
             keyboard.row()
-            keyboard.add(Callback(B.Btn_back, payload={"cmd": BTN_ML_TIME_BACK}))
+            keyboard.add(Callback(MES.Btn_back, payload={"cmd": BTN_ML_TIME_BACK}))
             await event.edit_message(text, keyboard=keyboard)
 
         @self._bot.on.raw_event(
@@ -558,24 +580,25 @@ class VK_Sender(B.Bot_Sender):
             MessageEvent,
             rules.PayloadRule({"cmd": BTN_ML_TIME_BACK}),
         )
-        @B.Bot_Sender.except_log
+        @except_log
         async def mailing_return_to_start_choice(event):
             """
             Обработка команды /mailing - вернуться к главному меню
             """
             text, keyboard = await self._make_mailing_choice(event.peer_id)
-            text += B.Mailin_first_quest
+            text += MES.Mailin_first_quest
             await event.edit_message(text, keyboard=keyboard)
 
         @self._bot.on.raw_event(
             GroupEventType.MESSAGE_EVENT,
             MessageEvent,
             rules.FuncRule(
-                lambda m: m.payload.get("cmd") == BTN_ML_TIME_SET
+                lambda m: isinstance(m.payload, dict)
+                and m.payload.get("cmd") == BTN_ML_TIME_SET
                 and m.payload.get("set") == BTN_ON
             ),
         )
-        @B.Bot_Sender.except_log
+        @except_log
         async def mailing_time_change(event):
             """
             Обработка команды /mailing - запросить и ожидать ввод вермя рассылки
@@ -590,13 +613,13 @@ class VK_Sender(B.Bot_Sender):
                 )
             )["response"]["items"][0]
             text = message["text"][: message["text"].rindex("\n")]
-            text += B.Mailing_time_second_quest.format(
-                B.Mailing_time_next
+            text += MES.Mailing_time_second_quest.format(
+                MES.Mailing_time_next
                 if event.payload["type"] == BTN_ML_TOMORROW
-                else B.Mailing_time_now
+                else MES.Mailing_time_now
             )
             keyboard = Keyboard(inline=True)
-            keyboard.add(Callback(B.Btn_undo, payload={"cmd": BTN_CANCEL}))
+            keyboard.add(Callback(MES.Btn_undo, payload={"cmd": BTN_CANCEL}))
             # Запомнить пользователя
             if event.payload["type"] == BTN_ML_TOMORROW:
                 change_type = 4
@@ -612,25 +635,26 @@ class VK_Sender(B.Bot_Sender):
             GroupEventType.MESSAGE_EVENT,
             MessageEvent,
             rules.FuncRule(
-                lambda m: m.payload.get("cmd") == BTN_ML_TIME_SET
+                lambda m: isinstance(m.payload, dict)
+                and m.payload.get("cmd") == BTN_ML_TIME_SET
                 and m.payload.get("set") == BTN_OFF
             ),
         )
-        @B.Bot_Sender.except_log
+        @except_log
         async def mailing_off_change(event):
             """
             Обработка команды /mailing - отключить рассылку и запросить дальнейшие действия
             """
             keyboard = None
             if event.payload["type"] == BTN_ML_TOMORROW:
-                edit_func = self._db_handler.set_user_tomorrow_time
+                edit_func = self._users.set_user_tomorrow_time
             else:
-                edit_func = self._db_handler.set_user_today_time
-            if await edit_func(event.peer_id, self._db_type, None):
+                edit_func = self._users.set_user_today_time
+            if await edit_func(event.peer_id, VKNotifier.platform, None):
                 text, keyboard = await self._make_mailing_choice(event.peer_id)
-                text += B.Mailin_second_quest
+                text += MES.Mailin_second_quest
             else:
-                text = B.Error
+                text = MES.Error
                 keyboard = None
             await event.edit_message(text, keyboard=keyboard)
 
@@ -639,7 +663,7 @@ class VK_Sender(B.Bot_Sender):
             MessageEvent,
             rules.PayloadRule({"cmd": BTN_CANCEL}),
         )
-        @B.Bot_Sender.except_log
+        @except_log
         async def editing_cancel_edit(event):
             """
             Обработка команды /mailing и /timezone - ничего не менять
@@ -664,11 +688,11 @@ class VK_Sender(B.Bot_Sender):
             # При старте спросить про рассылку
             if inter_type == 2:
                 text, keyboard = await self._make_mailing_choice(event.peer_id)
-                text = B.Secon_quest.format("\N{ENVELOPE}" + CMD_MAILING, text)
+                text = MES.Secon_quest.format("\N{ENVELOPE}" + CMD_MAILING, text)
                 await event.send_message(text, keyboard=keyboard)
 
         @self._bot.on.message()
-        @B.Bot_Sender.except_log
+        @except_log
         async def over_parse(message):
             """
             Обрабка всего прочего:
@@ -681,7 +705,7 @@ class VK_Sender(B.Bot_Sender):
                 # Проверка на команду /timezone - записать часовой пояс
                 if self._user_inreract[user_id]["type"] in (1, 2):
                     # Распознать число со знаком и проврить вхождение в интервал
-                    tz_num = self._parse_tz(message.text)
+                    tz_num = parse_tz(message.text)
                     if tz_num is not None:
                         # Убрать кнопку отмены и очистить хранилище
                         if message.peer_id < 2000000000:
@@ -706,28 +730,28 @@ class VK_Sender(B.Bot_Sender):
                         self._user_inreract.pop(user_id)
                         # Привести ЧП к UTC из МСК и записать результаты в БД
                         timezone = tz_num + 3
-                        res = await self._db_handler.set_user_timezone(
-                            user_id, self._db_type, timezone
+                        res = await self._users.set_user_timezone(
+                            user_id, VKNotifier.platform, timezone
                         )
-                        user = await self._db_handler.get_user_info(
-                            user_id, self._db_type
+                        user = await self._users.get_user_info(
+                            user_id, VKNotifier.platform
                         )
-                        text = B.TZ_finish
-                        text += self._make_timezone_info(user)
+                        text = MES.TZ_finish
+                        text += make_timezone_info(user)
                         await message.answer(text)
                         # При старте спросить про рассылку
                         if res and inter_type == 2:
                             text, keyboard = await self._make_mailing_choice(user_id)
-                            text = B.Secon_quest.format(
+                            text = MES.Secon_quest.format(
                                 "\N{ENVELOPE}" + CMD_MAILING, text
                             )
                             await message.answer(text, keyboard=keyboard)
                     else:
-                        text = B.TZ_warning
+                        text = MES.TZ_warning
                         await message.answer(text)
                 # Проверка на команду /mailing - записать время рассылки
                 elif self._user_inreract[user_id]["type"] in (3, 4):
-                    time = self._parse_mailing_time(message.text)
+                    time = parse_mailing_time(message.text)
                     if time is not None:
                         if message.peer_id < 2000000000:
                             prev_m = (
@@ -748,26 +772,26 @@ class VK_Sender(B.Bot_Sender):
                                 keyboard=None,
                             )
                         if self._user_inreract[user_id]["type"] == 3:
-                            edit_func = self._db_handler.set_user_today_time
+                            edit_func = self._users.set_user_today_time
                         else:
-                            edit_func = self._db_handler.set_user_tomorrow_time
+                            edit_func = self._users.set_user_tomorrow_time
                         self._user_inreract.pop(user_id)
                         # Привести Время к UTC из ЧП пользователя
-                        user = await self._db_handler.get_user_info(
-                            user_id, self._db_type
+                        user = await self._users.get_user_info(
+                            user_id, VKNotifier.platform
                         )
                         time = (time - user["timezone"]) % 24
                         # Записать результаты в БД
-                        await edit_func(user_id, self._db_type, time)
+                        await edit_func(user_id, VKNotifier.platform, time)
                         text, keyboard = await self._make_mailing_choice(user_id)
-                        text += B.Mailin_second_quest
+                        text += MES.Mailin_second_quest
                         await message.answer(text, keyboard=keyboard)
                     else:
-                        text = B.Mailing_time_warning
+                        text = MES.Mailing_time_warning
                         await message.answer(text)
             # Все остальные случаи в личных чатах (не группах)
             elif user_id < 2000000000:
-                text = B.Unknown
+                text = MES.Unknown
                 await message.reply(text)
 
     def poll(self):
@@ -781,63 +805,49 @@ class VK_Sender(B.Bot_Sender):
 
         return run_polling()
 
-    @B.Bot_Sender.except_log
-    async def slovo_send_by_mailing(self, users, day_type):
+    @except_log
+    async def send_mailing(self, users: tuple[dict]):
         """
         Отправить сообщение с рассылкой
         """
-        if day_type == Days.TOMMOROW:
-            text_func = self._ms_producer.make_sign
-            day = "tomorrow"
-        else:  # Days.TODAY
-            text_func = self._ms_producer.make_holy
-            day = "today"
+        
         # Получаем Слово на день и отправить сообщение
         limit_count = 0
         for user in users:
             if limit_count == 20:
                 await sleep(1)
                 limit_count = 0
-            text = (await text_func(user, day_type))
-            text = self._strip_text(text)
             try:
                 await self._bot.api.messages.send(
-                    peer_ids=user["id"], random_id=0, message=text
+                    peer_ids=user["id"], random_id=0, message=self._strip_text(user["text"])
                 )
             except Exception as e:
-                self._logger.info(f"Mailing error for VK user {user['id']}: {e}")
+                self._logger.info(f"Mailing error for VK user {user["id"]}: {e}")
             else:
                 self._logger.debug(
-                    f"Send Slovo in {day} mailing of VK user {user['id']}"
+                    f"Send mailing to VK user {user["id"]}"
                 )
             finally:
                 limit_count += 1
 
-    @B.Bot_Sender.except_log
-    async def do_post(self, day_type):
+    @except_log
+    async def post_to_channel(self, text: str):
         """
         Опубликовать запись на стене
         """
-        if day_type == Days.TOMMOROW:
-            text_func = self._ms_producer.make_sign
-            day = "tomorrow"
-        else:  # Days.TODAY
-            text_func = self._ms_producer.make_holy
-            day = "today"
         # Получаем Слово на день и публикуем
-        user = await self._db_handler.get_user_info(WALL_DB_ID, self._db_type)
-        text = (await text_func(user, day_type))
+        user = await self._users.get_channel_info(VKNotifier.platform)
         text = self._strip_text(text)
         try:
             await self._api.wall.post(
                             message=text,
-                            from_group=1,
+                            from_group=True,
                             owner_id=self._group_id
                         )
         except Exception as e:
             self._logger.info(f'VK posting error: {e}')
         else:
-            self._logger.debug(f'VK {day} post OK')
+            self._logger.debug(f'VK wall post OK')
 
     def _add_menu_buttons(self, keyboard):
         keyboard.add(Text("\N{HOURGLASS}" + CMD_YESTERDAY))
@@ -850,47 +860,47 @@ class VK_Sender(B.Bot_Sender):
         keyboard.row()
         keyboard.add(Text("\N{CIRCLED INFORMATION SOURCE}" + CMD_HELP))
 
-    async def _make_mailing_choice(self, user_id):
+    async def _make_mailing_choice(self, user_id: int):
         """
         Обработка команды /mailing - собрать главное меню для отображения
         """
         text: str
         keyboard = None
-        if user := await self._db_handler.get_user_info(user_id, self._db_type):
+        if user := await self._users.get_user_info(user_id, VKNotifier.platform):
             text = (
-                B.Mailing_info
-                + self._make_timezone_info(user)
+                MES.Mailing_info
+                + make_timezone_info(user)
                 + "\n"
-                + self._make_mailing_info(user)
+                + make_mailing_info(user)
             )
             keyboard = Keyboard(inline=True)
             if user["mailing"] != 1:
                 keyboard.add(
-                    Callback(B.Btn_on, payload={"cmd": BTN_ML_TURN_TO, "set": BTN_ON})
+                    Callback(MES.Btn_on, payload={"cmd": BTN_ML_TURN_TO, "set": BTN_ON})
                 )
             else:
                 keyboard.add(
                     Callback(
-                        B.Btn_td_time,
+                        MES.Btn_td_time,
                         payload={"cmd": BTN_ML_TIME_EDIT, "type": BTN_ML_TODAY},
                     )
                 )
                 keyboard.row()
                 keyboard.add(
                     Callback(
-                        B.Btn_tm_time,
+                        MES.Btn_tm_time,
                         payload={"cmd": BTN_ML_TIME_EDIT, "type": BTN_ML_TOMORROW},
                     )
                 )
                 keyboard.row()
                 keyboard.add(
-                    Callback(B.Btn_off, payload={"cmd": BTN_ML_TURN_TO, "set": BTN_OFF})
+                    Callback(MES.Btn_off, payload={"cmd": BTN_ML_TURN_TO, "set": BTN_OFF})
                 )
             keyboard.row()
-            keyboard.add(Callback(B.Btn_nothing, payload={"cmd": BTN_CANCEL}))
+            keyboard.add(Callback(MES.Btn_nothing, payload={"cmd": BTN_CANCEL}))
         else:
-            text = B.Error
+            text = MES.Error
         return text, keyboard
 
-    def _strip_text(self, text):
+    def _strip_text(self, text: str) -> str:
         return text.replace("_", "").replace("*", "")
