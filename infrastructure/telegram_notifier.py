@@ -387,9 +387,9 @@ class TGNotifier(Notifier):
         #        text_func = self._ms_producer.make_sign
         #     else:
         #        text_func = self._ms_producer.make_holy
-            if cmd == CMD_YESTERDAY:
+            if cmd.endswith(CMD_YESTERDAY):
                 day = Days.YESTERDAY
-            elif cmd == CMD_TOMORROW:
+            elif cmd.endswith(CMD_TOMORROW):
                 day = Days.TOMMOROW
             else:
                 day = Days.TODAY

@@ -24,4 +24,4 @@ class SignsFileRepo(SignsRepo):
                 "Some exception while get Slovo for %s.%s",
                 day_date.day, day_date.month
             )
-        return ""
+        return slovo

@@ -29,16 +29,12 @@ class PublishDailyPost:
         for platform, notifier in self._notifiers.items():
             # Рассылка на сегодня
             users = await self._users.get_today_mailing_users(platform, cur_hour_utc)
-            # Определяем дату пользователя и формируем для него слово
-            for user in users:
-                await self._make_morning(user)
+            await self._fill_texts(users, self._make_morning)
             await asyncio.gather(notifier.send_mailing(users))
 
             # Рассылка на завтра
             users = await self._users.get_tomorrow_mailing_users(platform, cur_hour_utc)
-            # Определяем дату пользователя и формируем для него слово
-            for user in users:
-                await self._make_evening(user)
+            await self._fill_texts(users, self._make_evening)
             await asyncio.gather(notifier.send_mailing(users))
 
             # Публикация на стену или в канал
@@ -49,6 +45,19 @@ class PublishDailyPost:
             if channel and cur_hour_utc == channel["tomorrow"]:
                 await self._make_evening(channel, True)
                 await asyncio.gather(notifier.post_to_channel(channel["text"]))
+    
+    async def _fill_texts(self, users: tuple[dict], make_func) -> None:
+        # Группируем пользователей по часовым поясам
+        by_tz: dict[int, list[dict]] = {}
+        for user in users:
+            by_tz.setdefault(user["timezone"], []).append(user)\
+
+        for group in by_tz.values():
+            # Собираем текст для группы
+            await make_func(group[0])
+            text = group[0]["text"]
+            for user in group:
+                user["text"] = text
 
     async def _make_morning(self, user: dict, is_channel: bool=False) -> None:
         date = datetime.now(timezone(timedelta(hours=user["timezone"]))).date()
@@ -77,7 +86,7 @@ class PublishDailyPost:
                 user["text"] = Error
 
     async def _make_evening(self, user: dict, is_channel: bool=False) -> None:
-        date = datetime.now(timezone(timedelta(hours=user["timezone"]))).date()
+        date = datetime.now(timezone(timedelta(hours=user["timezone"]))).date() + timedelta(days=1)
         # Получаем данные по дню
         if len(day_info := await self._days.get_day_values(date)) == 0:
             self._logger.error(f"Can't find day info for {date.day}.{date.month}")
