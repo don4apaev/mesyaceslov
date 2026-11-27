@@ -168,23 +168,6 @@ class DaysDBRepo(SQLiteRepo, DaysRepo):
         holydays = {}
         cur_year = self._table_year + 1
         try:
-            # Обновить год в таблице
-            sql_req = (
-                "UPDATE year SET current = ? WHERE current=?"
-            )
-            await self.db.execute(sql_req, (cur_year, self._table_year))
-            # Перенести последние 4 дня текущего года в пердыдущий
-            sql_req = (
-                "SELECT work, fasting, f_type, crowning, holy, day FROM days "
-                "WHERE month=12 AND day > 27"
-            )
-            async with self.db.execute(sql_req) as cursor:
-                old_days = await cursor.fetchall()
-            sql_req = (
-                "UPDATE days SET (work, fasting, f_type, crowning, holy) = "
-                "(?, ?, ?, ?, ?) WHERE month=-1 AND day=?"
-            )
-            cursor = await self.db.executemany(sql_req, old_days)
             # Скачать и распаковать производственный календарь
             url = f"https://xmlcalendar.ru/data/ru/{cur_year}/calendar.xml"
             self._logger.debug(f"Download calendar from {url}")
@@ -211,6 +194,26 @@ class DaysDBRepo(SQLiteRepo, DaysRepo):
                 xml_date = d_attr.split(".")
                 holydays[int(xml_date[0]) * 100 + int(xml_date[1])] = int(t_attr)
                 self._logger.debug(f"Get days: {holydays}")
+
+            # Обновить год в таблице
+            sql_req = (
+                "UPDATE year SET current = ? WHERE current=?"
+            )
+            await self.db.execute(sql_req, (cur_year, self._table_year))
+
+            # Перенести последние 4 дня текущего года в пердыдущий
+            sql_req = (
+                "SELECT day, work, fasting, f_type, crowning, holy FROM days "
+                "WHERE month=12 AND day > 27"
+            )
+            async with self.db.execute(sql_req) as cursor:
+                old_days = await cursor.fetchall()
+            sql_req = (
+                "INSERT OR REPLACE INTO days (month, day, work, fasting, f_type, crowning, holy) "
+                "VALUES (-1, ?, ?, ?, ?, ?, ?)"
+            )
+            cursor = await self.db.executemany(sql_req, old_days)
+
             # Заполнить даты в календаре на год
             all_days = []
             iter_date = date(year=cur_year, month=1, day=1)
@@ -231,6 +234,7 @@ class DaysDBRepo(SQLiteRepo, DaysRepo):
                 "(?, ?, ?, ?, ?) WHERE month=? AND day=?"
             )
             cursor = await self.db.executemany(sql_req, all_days)
+
             # Обновить данные в saints
             # Обновить даты переходящих праздников
             # 1-18 - великие праздники
@@ -295,14 +299,16 @@ class DaysDBRepo(SQLiteRepo, DaysRepo):
             # 2139 - вс после 20 сентября
             # 2140 - вс после 16 сентября
             # 2260 - ближайшее вс к 3 октября
+            await self.db.commit()
+            self._table_year = cur_year
         except Exception as e:
+            self.db.rollback()
             self._logger.error(
                 f"Some exception while updatiing days\n\t{e}", exc_info=True
             )
             return
         else:
             self._logger.info(f"days updated")
-            await self.db.commit()
 
     async def get_day_values(self, day_date: date) -> tuple:
         if day_date in self._days_cache:

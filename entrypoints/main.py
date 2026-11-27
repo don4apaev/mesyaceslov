@@ -111,7 +111,7 @@ def build(logger: logging.Logger, env: dict) -> tuple[SchedulerService, dict, Us
             )
 
     publish = PublishDailyPost(users, days, signs, notifiers, logger)
-    scheduler = SchedulerService(publish, logger)
+    scheduler = SchedulerService(publish, days, logger)
     return scheduler, notifiers, users, days
 
 

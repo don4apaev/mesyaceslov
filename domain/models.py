@@ -228,7 +228,7 @@ def make_morning_post(
     # Формируем дату по старому стилю и записываем её
     old_date = post_date - timedelta(days=(post_date.year // 100 - post_date.year // 400 - 2))
     ciril_day = arab_to_cyril(old_date.day)
-    creation_year = creation_year(post_date)
+    creation_year = get_creation_year(post_date)
     ciril_creation_year = arab_to_cyril(creation_year)
     slovo += (
         f"*{ciril_day}* ({old_date.day}) *{Ort_Mesyacy[old_date.month]} {ciril_creation_year}* "
