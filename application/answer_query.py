@@ -1,9 +1,10 @@
 from datetime import datetime, timedelta, timezone
 from logging import Logger
 
+from domain.messages import Error
 from domain.models import Days, make_query_answer
 from domain.ports import DaysRepo, SignsRepo
-from domain.messages import Error
+
 
 class AnswerQuery:
     def __init__(self, days: DaysRepo, signs: SignsRepo, logger: Logger):
@@ -40,11 +41,11 @@ class AnswerQuery:
                 saints=saints_list,
                 sign=sign
                 )
-        except Exception as e:
-            self._logger.error(
-                f"Some exception while get Slovo for  {date.day}.{date.month}\n\t{e}",
-                exc_info=True
-                )
+        except Exception:
+            self._logger.exception(
+                "Some exception while get Slovo for  %s.%s",
+                date.day, date.month
+            )
             return Error
         
  

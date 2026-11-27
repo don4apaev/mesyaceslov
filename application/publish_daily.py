@@ -5,9 +5,10 @@ import asyncio
 from datetime import datetime, timedelta, timezone
 from logging import Logger
 
-from domain.models import make_morning_post, make_evening_post
-from domain.ports import UserRepo, DaysRepo, SignsRepo, Notifier
 from domain.messages import Error
+from domain.models import make_evening_post, make_morning_post
+from domain.ports import DaysRepo, Notifier, SignsRepo, UserRepo
+
 
 class PublishDailyPost:
     def __init__(
@@ -67,11 +68,11 @@ class PublishDailyPost:
                                 fasting=fasting,
                                 f_type=f_type,
                                 saints=saints_list)
-        except Exception as e:
-            self._logger.error(
-                f"Some exception while get Slovo for  {date.day}.{date.month}\n\t{e}",
-                exc_info=True
-                )
+        except Exception:
+            self._logger.exception(
+                "Some exception while get Slovo for %s.%s",
+                date.day, date.month
+            )
             if not is_channel:
                 user["text"] = Error
 
@@ -94,10 +95,10 @@ class PublishDailyPost:
                                 crowning=crowning,
                                 holy=holy,
                                 sign=sign)
-        except Exception as e:
-            self._logger.error(
-                f"Some exception while get Slovo for  {date.day}.{date.month}\n\t{e}",
-                exc_info=True
-                )
+        except Exception:
+            self._logger.exception(
+                "Some exception while get Slovo for %s.%s",
+                date.day, date.month
+            )
             if not is_channel:
                 user["text"] = Error

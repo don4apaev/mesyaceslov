@@ -1,26 +1,30 @@
 from functools import wraps
-from vkbottle import VKAPIError
-from telebot.asyncio_helper import ApiTelegramException
+
+from aiohttp import ClientError as aiohttpErrors
 from aiosqlite import Error as aiosqliteError
+from telebot.asyncio_helper import ApiTelegramException
+from vkbottle import VKAPIError
+
 
 def except_log(func):
     @wraps(func)
     async def wrapper(self, *args, **kwargs):
-        ret = None
         try:
             return await func(self, *args, **kwargs)
-        except ApiTelegramException as e:
-            self._logger.warning(
-                f'Exception in Telegram API in <{func.__name__}>\n\t"{e}"'
+        except ApiTelegramException:
+            self._logger.exeption(
+                f'Exception in Telegram API in <{func.__name__}>'
             )
-        except VKAPIError as e:
-            self._logger.warning(
-                f'Exception in VK API in <{func.__name__}>\n\t"{e}"'
+        except VKAPIError:
+            self._logger.exeption(
+                f'Exception in VK API in <{func.__name__}>'
             )
-        except aiosqliteError as e:
-            self._logger.error(f'Exception in DB in <{func.__name__}>\n\t"{e}"')
-        except Exception as e:
-            self._logger.error(
-                f'Some undefined exception in <{func.__name__}>\n\t"{e}"'
+        except aiosqliteError:
+            self._logger.exeption(f'Exception in DB in <{func.__name__}>')
+        except aiohttpErrors:
+            self._logger.exeption(f'Exception in aiohttp in <{func.__name__}>')
+        except Exception: # noqa: BLE001
+            self._logger.exeption(
+                f'Some undefined exception in <{func.__name__}>"'
             )
     return wrapper

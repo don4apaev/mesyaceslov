@@ -1,8 +1,10 @@
-import aiofiles
 from datetime import date
 from logging import Logger
 
+import aiofiles
+
 from domain.ports import SignsRepo
+
 
 class SignsFileRepo(SignsRepo):
     def __init__(self, files_path: str, logger: Logger):
@@ -17,9 +19,9 @@ class SignsFileRepo(SignsRepo):
                     slovo += line
         except FileNotFoundError:
             self._logger.error(f"Can't find  Slovo for  {day_date.day}.{day_date.month}")
-        except Exception as e:
-            self._logger.error(
-                f"Some exception while get Slovo for  {day_date.day}.{day_date.month}\n\t{e}",
-                exc_info=True
+        except Exception:
+            self._logger.exception(
+                "Some exception while get Slovo for %s.%s",
+                day_date.day, day_date.month
             )
         return ""

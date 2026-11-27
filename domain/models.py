@@ -1,7 +1,8 @@
+from datetime import date, datetime, timedelta
 from enum import Enum
-from datetime import datetime, date, datetime, timedelta
-from domain.errors import ZeroInDate
+
 import domain.messages as MES
+from domain.errors import ZeroInDate
 
 
 class Days(Enum):
@@ -99,7 +100,7 @@ def parse_mailing_time(time_str: str) -> int | None:
         time_num = int(time_str)
     else:
         return None
-    if time_num not in range(0, 24):
+    if time_num not in range(24):
         return None
     return time_num
 

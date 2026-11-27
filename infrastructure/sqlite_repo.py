@@ -1,15 +1,14 @@
-from typing import Sequence
 import asyncio
-import aiosqlite
-import aiohttp
 import xml.etree.ElementTree as ET
-
 from datetime import date, timedelta
 from logging import Logger
 
-from domain.calendar import get_fasting, get_fasting_type, get_crowning, get_g_holyday
+import aiohttp
+import aiosqlite
+
+from domain.calendar import get_crowning, get_fasting, get_fasting_type, get_g_holyday
 from domain.errors import DateDBError
-from domain.ports import UserRepo, DaysRepo
+from domain.ports import DaysRepo, UserRepo
 
 CHANNEL_DB_ID = 0
 
@@ -124,7 +123,7 @@ class UserDBRepo(SQLiteRepo, UserRepo):
             async with self.db.execute(sql_req, (platform, True, hour_utc)) as cursor:
                 users = await cursor.fetchall()
                 if len(users) == 0:
-                    return tuple()
+                    return ()
                 return tuple(dict(zip(keys, user)) for user in users)
 
     async def get_today_mailing_users(
@@ -144,7 +143,7 @@ class UserDBRepo(SQLiteRepo, UserRepo):
             async with self.db.execute(sql_req, (platform,)) as cursor:
                 users = await cursor.fetchall()
                 if len(users) == 0:
-                    return tuple()
+                    return ()
                 return tuple(dict(zip(keys, user)) for user in users)
 
 
@@ -171,14 +170,13 @@ class DaysDBRepo(SQLiteRepo, DaysRepo):
             # Скачать и распаковать производственный календарь
             url = f"https://xmlcalendar.ru/data/ru/{cur_year}/calendar.xml"
             self._logger.debug(f"Download calendar from {url}")
-            async with aiohttp.ClientSession() as session:
-                async with session.get(url) as response:
-                    calendar = (await response.read()).decode()
+            async with aiohttp.ClientSession() as session, session.get(url) as response:
+                calendar = (await response.read()).decode()
             root = ET.fromstring(calendar)
             xmldays = root.find("days")
             if xmldays is None:
                 self._logger.error(
-                    f"No days in XML calendar"
+                    "No days in XML calendar"
                 )
                 return
             for day in xmldays:
@@ -301,14 +299,14 @@ class DaysDBRepo(SQLiteRepo, DaysRepo):
             # 2260 - ближайшее вс к 3 октября
             await self.db.commit()
             self._table_year = cur_year
-        except Exception as e:
+        except Exception:
             self.db.rollback()
-            self._logger.error(
-                f"Some exception while updatiing days\n\t{e}", exc_info=True
+            self._logger.exception(
+                "Some exception while updatiing days"
             )
             return
         else:
-            self._logger.info(f"days updated")
+            self._logger.info("days updated")
 
     async def get_day_values(self, day_date: date) -> tuple:
         if day_date in self._days_cache:
@@ -330,12 +328,12 @@ class DaysDBRepo(SQLiteRepo, DaysRepo):
                 day = tuple(await cursor.fetchone())
                 self._cache(day_date, day=day)
                 return day
-        except Exception as e:
-            self._logger.error(
-                f"Some exception while get {day_date} info from days\n\t{e}",
-                exc_info=True
+        except Exception:
+            self._logger.exception(
+                "Some exception while get %s info from days",
+                day_date
             )
-            return tuple()
+            return ()
 
     async def get_saints(self, day_date: date) -> tuple:
         if day_date in self._saints_cache:
@@ -348,12 +346,12 @@ class DaysDBRepo(SQLiteRepo, DaysRepo):
                 saints = tuple(tuple(saint) for saint in (await cursor.fetchall()))
                 self._cache(day_date, saints=saints)
                 return saints
-        except Exception as e:
-            self._logger.error(
-                f"Some exception while get {day_date} info from saints\n\t{e}",
-                exc_info=True
+        except Exception:
+            self._logger.exception(
+                "Some exception while get %s info from saints",
+                day_date
             )
-            return tuple()
+            return ()
 
     async def get_saint(self, saint_id: int) -> tuple:
         try:
@@ -361,12 +359,12 @@ class DaysDBRepo(SQLiteRepo, DaysRepo):
             async with self.db.execute(sql_req, (saint_id,)) as cursor:
                 saint = await cursor.fetchone()
                 return tuple(saint)
-        except Exception as e:
-            self._logger.error(
-                f"Some exception while get saint {saint_id} info from saints\n\t{e}",
-                exc_info=True
+        except Exception:
+            self._logger.exception(
+                "Some exception while get saint %s info from saints",
+                saint_id
             )
-            return tuple()
+            return ()
 
     def _month_conversion(self, day_date: date) -> int:
         if day_date.year != self._table_year:
@@ -378,7 +376,7 @@ class DaysDBRepo(SQLiteRepo, DaysRepo):
             return day_date.month
         
     def _cache(
-            self, day_date: date, day: tuple = tuple(), saints: tuple = tuple()
+            self, day_date: date, day: tuple = (), saints: tuple = ()
             ) -> None:
         if day:
             cache = self._days_cache

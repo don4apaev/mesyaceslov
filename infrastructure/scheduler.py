@@ -1,5 +1,5 @@
 import asyncio
-from datetime import datetime, timezone, date
+from datetime import date, datetime, timezone
 from logging import Logger
 
 from application.publish_daily import PublishDailyPost
@@ -22,16 +22,15 @@ class SchedulerService:
                 self._last_hour = now.hour
                 try:
                     await self._publish.execute(self._last_hour)
-                except Exception as e:
-                    self._logger.error(
-                        f"Scheduler tick failed at {self._last_hour} UTC: {e}",
-                        exc_info=True,
+                except Exception:
+                    self._logger.exception(
+                        "Scheduler tick failed at %s UTC", self._last_hour
                     )
                 if now.month == 12 and now.day == 31 and now.date() != self._last_update_date:
                     try:
                         await self._days.fill_daytable()
                         self._last_update_date = now.date()
-                    except Exception as e:
-                        self._logger.error(f"Calendar update failed: {e}", exc_info=True)
+                    except Exception:
+                        self._logger.exception("Calendar update failed")
 
             await asyncio.sleep(60)

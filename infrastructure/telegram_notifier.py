@@ -1,17 +1,27 @@
 #TODO
 #Учесть, что может быть 2 рассылки пользователям и создать общую очередь limit_count
 
-from telebot.async_telebot import AsyncTeleBot
-from telebot.types import InlineKeyboardMarkup, InlineKeyboardButton
 from asyncio import sleep
 from logging import Logger
 
-from domain.models import PlatformType, Days
-from domain.models import hours_ending, parse_mailing_time, parse_tz, make_timezone_info, make_mailing_info
-from domain.ports import Notifier, UserRepo
-from application.answer_query import AnswerQuery
-from infrastructure.decorators import except_log
+from aiohttp import ClientError as aiohttpErrors
+from telebot.async_telebot import AsyncTeleBot
+from telebot.asyncio_helper import ApiTelegramException
+from telebot.types import InlineKeyboardButton, InlineKeyboardMarkup
+
 import domain.messages as MES
+from application.answer_query import AnswerQuery
+from domain.models import (
+    Days,
+    PlatformType,
+    hours_ending,
+    make_mailing_info,
+    make_timezone_info,
+    parse_mailing_time,
+    parse_tz,
+)
+from domain.ports import Notifier, UserRepo
+from infrastructure.decorators import except_log
 
 CMD_START = "start"
 CMD_HELP = "help"
@@ -114,18 +124,17 @@ class TGNotifier(Notifier):
                     f"/{CMD_TIMEZONE}",
                 ),
             )
-            if user := await self._users.get_user_info(
+            if (user := await self._users.get_user_info(
                 message.chat.id, TGNotifier.platform
-            ):
-                if user["admin"] == True:
-                    await self._bot.send_message(message.chat.id,
-                         MES.Admin_help.format(
-                            CMD_STAT, CMD_TO_ALL, CMD_TO_CHANNEL
-                        ) + '\n\n' + MES.Post_help.format(
-                            CMD_CHANNEL, CMD_CHANNEL_TIMEZONE, 
-                            CMD_CHANNEL_TODAY, CMD_CHANNEL_TOMORROW
-                        )
+            )) and user["admin"] == True:
+                await self._bot.send_message(message.chat.id,
+                        MES.Admin_help.format(
+                        CMD_STAT, CMD_TO_ALL, CMD_TO_CHANNEL
+                    ) + '\n\n' + MES.Post_help.format(
+                        CMD_CHANNEL, CMD_CHANNEL_TIMEZONE, 
+                        CMD_CHANNEL_TODAY, CMD_CHANNEL_TOMORROW
                     )
+                )
 
         @self._bot.message_handler(commands=[CMD_STAT], chat_types=["private"])
         @except_log
@@ -135,23 +144,22 @@ class TGNotifier(Notifier):
             """
             text = MES.Unknown
             # Только если пользователь существует и администратор
-            if user := await self._users.get_user_info(
+            if (user := await self._users.get_user_info(
                 message.chat.id, TGNotifier.platform
-            ):
-                if user["admin"] == True:
-                    all_users = await self._users.get_users(TGNotifier.platform)
-                    p_count, g_count = [0, 0], [0, 0]
-                    for u in all_users:
-                        if u["id"] > 0:
-                            counter = p_count
-                        else:
-                            counter = g_count
-                        counter[0] += 1
-                        if u["mailing"]:
-                            counter[1] += 1
-                    text = MES.Statistic.format(
-                        p_count[0], p_count[1], g_count[0], g_count[1]
-                    )
+            )) and user["admin"] == True:
+                all_users = await self._users.get_users(TGNotifier.platform)
+                p_count, g_count = [0, 0], [0, 0]
+                for u in all_users:
+                    if u["id"] > 0:
+                        counter = p_count
+                    else:
+                        counter = g_count
+                    counter[0] += 1
+                    if u["mailing"]:
+                        counter[1] += 1
+                text = MES.Statistic.format(
+                    p_count[0], p_count[1], g_count[0], g_count[1]
+                )
             await self._bot.reply_to(message, text)
 
         @self._bot.message_handler(
@@ -164,39 +172,38 @@ class TGNotifier(Notifier):
             """
             text = MES.Unknown
             # Только если пользователь существует и администратор
-            if user := await self._users.get_user_info(
+            if (user := await self._users.get_user_info(
                 message.chat.id, TGNotifier.platform
-            ):
-                if user["admin"] == True:
-                    text_to_all = message.text.removeprefix(CMD_TO_ALL)
-                    if message.entities:
-                        for e in message.entities:
-                            e.offset -= len(CMD_TO_ALL)
-                    all_users = await self._users.get_users(TGNotifier.platform)
-                    bad = []
-                    ok = 0
-                    limit_count = 0
-                    for u in all_users:
-                        if limit_count == 20:
-                            await sleep(1)
-                            limit_count = 0
-                        try:
-                            await self._bot.send_message(
-                                u["id"], text_to_all, entities=message.entities
-                            )
-                        except Exception as e:
-                            bad.append(str(u["id"]))
-                            self._logger.info(
-                                f"Broadcast error for TG user {u['id']}: {e}"
-                            )
-                        else:
-                            ok += 1
-                            self._logger.debug(f"Send broadcast to TG user {u['id']}")
-                        finally:
-                            limit_count += 1
-                    text = MES.Broadcast_ok.format(ok)
-                    if len(bad):
-                        text += MES.Broadcast_bad.format(len(bad), ', '.join(bad))
+            )) and user["admin"] == True:
+                text_to_all = message.text.removeprefix(CMD_TO_ALL)
+                if message.entities:
+                    for e in message.entities:
+                        e.offset -= len(CMD_TO_ALL)
+                all_users = await self._users.get_users(TGNotifier.platform)
+                bad = []
+                ok = 0
+                limit_count = 0
+                for u in all_users:
+                    if limit_count == 20:
+                        await sleep(1)
+                        limit_count = 0
+                    try:
+                        await self._bot.send_message(
+                            u["id"], text_to_all, entities=message.entities
+                        )
+                    except (ApiTelegramException, aiohttpErrors) as e:
+                        bad.append(str(u["id"]))
+                        self._logger.info(
+                            f"Broadcast error for TG user {u['id']}: {e}"
+                        )
+                    else:
+                        ok += 1
+                        self._logger.debug(f"Send broadcast to TG user {u['id']}")
+                    finally:
+                        limit_count += 1
+                text = MES.Broadcast_ok.format(ok)
+                if len(bad):
+                    text += MES.Broadcast_bad.format(len(bad), ', '.join(bad))
             await self._bot.reply_to(message, text)
 
         @self._bot.message_handler(
@@ -209,108 +216,107 @@ class TGNotifier(Notifier):
             """
             text = MES.Unknown
             # Только если пользователь существует и администратор
-            if user := await self._users.get_user_info(
+            if (user := await self._users.get_user_info(
                 message.chat.id, TGNotifier.platform
-            ):
-                if user["admin"] == True:
-                    subcmd = message.text.removeprefix(CMD_CHANNEL)
-                    wall = await self._users.get_channel_info(TGNotifier.platform)
-                    if subcmd == '':
-                        # Только запрос - вернуть настройки
-                        tz = wall["timezone"]-3
+            )) and user["admin"] == True:
+                subcmd = message.text.removeprefix(CMD_CHANNEL)
+                wall = await self._users.get_channel_info(TGNotifier.platform)
+                if subcmd == '':
+                    # Только запрос - вернуть настройки
+                    tz = wall["timezone"]-3
+                    if tz < 0:
+                        tz_suf = f"{tz}."
+                    elif tz > 0:
+                        tz_suf = f"+{tz}."
+                    else:
+                        tz_suf = "."
+                    text = MES.Post_tz.format(tz_suf)
+                    if wall["today"] is not None:
+                        time = (wall["today"] + wall["timezone"]) % 24
+                        td_suf = MES.Mailing_info_time_on.format(
+                            time,
+                            hours_ending(time)
+                        )
+                    else:
+                        td_suf = MES.Mailing_info_time_off
+                    text += "\n" + MES.Post_today.format(td_suf)
+                    if wall["tomorrow"] is not None:
+                        time = (wall["tomorrow"] + wall["timezone"]) % 24
+                        tm_suf = MES.Mailing_info_time_on.format(
+                            time,
+                            hours_ending(time)
+                        )
+                    else:
+                        tm_suf = MES.Mailing_info_time_off
+                    text += "\n" + MES.Post_tomorrow.format(tm_suf)
+                elif subcmd.startswith(CMD_CHANNEL_TIMEZONE):
+                    # Редактирование часового пояса
+                    val = subcmd.removeprefix(CMD_CHANNEL_TIMEZONE)
+                    tz = parse_tz(val)
+                    if tz is None:
+                        text = MES.Post_tz_error.format(val)
+                    else:
+                        timezone = tz + 3
+                        await self._users.set_channel_timezone(
+                            TGNotifier.platform,
+                            timezone
+                        )
                         if tz < 0:
                             tz_suf = f"{tz}."
-                        elif tz > 0:
+                        if tz > 0:
                             tz_suf = f"+{tz}."
                         else:
                             tz_suf = "."
                         text = MES.Post_tz.format(tz_suf)
-                        if wall["today"] is not None:
-                            time = (wall["today"] + wall["timezone"]) % 24
-                            td_suf = MES.Mailing_info_time_on.format(
-                                time,
-                                hours_ending(time)
-                            )
-                        else:
-                            td_suf = MES.Mailing_info_time_off
-                        text += "\n" + MES.Post_today.format(td_suf)
-                        if wall["tomorrow"] is not None:
-                            time = (wall["tomorrow"] + wall["timezone"]) % 24
-                            tm_suf = MES.Mailing_info_time_on.format(
-                                time,
-                                hours_ending(time)
-                            )
-                        else:
-                            tm_suf = MES.Mailing_info_time_off
-                        text += "\n" + MES.Post_tomorrow.format(tm_suf)
-                    elif subcmd.startswith(CMD_CHANNEL_TIMEZONE):
-                        # Редактирование часового пояса
-                        val = subcmd.removeprefix(CMD_CHANNEL_TIMEZONE)
-                        tz = parse_tz(val)
-                        if tz is None:
-                            text = MES.Post_tz_error.format(val)
-                        else:
-                            timezone = tz + 3
-                            await self._users.set_channel_timezone(
-                                TGNotifier.platform,
-                                timezone
-                            )
-                            if tz < 0:
-                                tz_suf = f"{tz}."
-                            if tz > 0:
-                                tz_suf = f"+{tz}."
-                            else:
-                                tz_suf = "."
-                            text = MES.Post_tz.format(tz_suf)
-                    elif subcmd.startswith(CMD_CHANNEL_TODAY):
-                        # Редактирование публикации святых на сегодня
-                        val = subcmd.removeprefix(CMD_CHANNEL_TODAY)
-                        time = parse_mailing_time(val)
-                        if time is None:
-                            db_time = time
-                        else:
-                            db_time = (time - wall["timezone"]) % 24
-                        await self._users.set_channel_today_time(
-                            TGNotifier.platform,
-                            db_time
-                        )
-                        if time is not None:
-                            td_suf = MES.Mailing_info_time_on.format(
-                                time,
-                                hours_ending(time)
-                            )
-                        else:
-                            td_suf = MES.Mailing_info_time_off
-                        text = MES.Post_today.format(td_suf)
-                    elif subcmd.startswith(CMD_CHANNEL_TOMORROW):
-                        # Редактирование публикации святых на сегодня
-                        val = subcmd.removeprefix(CMD_CHANNEL_TOMORROW)
-                        time = parse_mailing_time(val)
-                        if time is None:
-                            db_time = time
-                        else:
-                            db_time = (time - wall["timezone"]) % 24
-                        await self._users.set_channel_tomorrow_time(
-                            TGNotifier.platform,
-                            db_time
-                        )
-                        if time is not None:
-                            tm_suf = MES.Mailing_info_time_on.format(
-                                time,
-                                hours_ending(time)
-                            )
-                        else:
-                            tm_suf = MES.Mailing_info_time_off
-                        text = MES.Post_tomorrow.format(tm_suf)
+                elif subcmd.startswith(CMD_CHANNEL_TODAY):
+                    # Редактирование публикации святых на сегодня
+                    val = subcmd.removeprefix(CMD_CHANNEL_TODAY)
+                    time = parse_mailing_time(val)
+                    if time is None:
+                        db_time = time
                     else:
-                        # Ошибка распознавания
-                        text = (
-                            MES.Post_parse_error.format(subcmd) + '\n\n' + 
-                            MES.Post_help.format(
-                                CMD_CHANNEL, CMD_CHANNEL_TIMEZONE, 
-                                CMD_CHANNEL_TODAY, CMD_CHANNEL_TOMORROW
-                            )
+                        db_time = (time - wall["timezone"]) % 24
+                    await self._users.set_channel_today_time(
+                        TGNotifier.platform,
+                        db_time
+                    )
+                    if time is not None:
+                        td_suf = MES.Mailing_info_time_on.format(
+                            time,
+                            hours_ending(time)
                         )
+                    else:
+                        td_suf = MES.Mailing_info_time_off
+                    text = MES.Post_today.format(td_suf)
+                elif subcmd.startswith(CMD_CHANNEL_TOMORROW):
+                    # Редактирование публикации святых на сегодня
+                    val = subcmd.removeprefix(CMD_CHANNEL_TOMORROW)
+                    time = parse_mailing_time(val)
+                    if time is None:
+                        db_time = time
+                    else:
+                        db_time = (time - wall["timezone"]) % 24
+                    await self._users.set_channel_tomorrow_time(
+                        TGNotifier.platform,
+                        db_time
+                    )
+                    if time is not None:
+                        tm_suf = MES.Mailing_info_time_on.format(
+                            time,
+                            hours_ending(time)
+                        )
+                    else:
+                        tm_suf = MES.Mailing_info_time_off
+                    text = MES.Post_tomorrow.format(tm_suf)
+                else:
+                    # Ошибка распознавания
+                    text = (
+                        MES.Post_parse_error.format(subcmd) + '\n\n' + 
+                        MES.Post_help.format(
+                            CMD_CHANNEL, CMD_CHANNEL_TIMEZONE, 
+                            CMD_CHANNEL_TODAY, CMD_CHANNEL_TOMORROW
+                        )
+                    )
             await self._bot.reply_to(message, text)
 
         @self._bot.message_handler(
@@ -323,19 +329,18 @@ class TGNotifier(Notifier):
             """
             text = MES.Unknown
             # Только если пользователь существует и администратор
-            if user := await self._users.get_user_info(
+            if (user := await self._users.get_user_info(
                 message.chat.id, TGNotifier.platform
-            ):
-                if user["admin"] == True:
-                    text_to_channel = message.text.removeprefix(CMD_TO_CHANNEL)
-                    try:
-                        await self._bot.send_message(self._channel_name, text_to_channel)
-                    except Exception as e:
-                        text = MES.Post_error.format(e)
-                        self._logger.info(f'TG channel posting error: {e}')
-                    else:
-                        text = MES.Post_success
-                        self._logger.debug(text)
+            )) and user["admin"] == True:
+                text_to_channel = message.text.removeprefix(CMD_TO_CHANNEL)
+                try:
+                    await self._bot.send_message(self._channel_name, text_to_channel)
+                except (ApiTelegramException, aiohttpErrors) as e:
+                    text = MES.Post_error.format(e)
+                    self._logger.info(f'TG channel posting error: {e}')
+                else:
+                    text = MES.Post_success
+                    self._logger.debug(text)
             await self._bot.reply_to(message, text)
 
         @self._bot.message_handler(commands=[CMD_TODAY, CMD_TOMORROW, CMD_YESTERDAY])
@@ -486,7 +491,7 @@ class TGNotifier(Notifier):
             Обработка команды /mailing - переключить и запросить дальнейшие действия
             """
             message = call.message
-            turn_to = True if call.data.endswith(BTN_ON) else False
+            turn_to = bool(call.data.endswith(BTN_ON))
             if await self._users.set_user_mailing(
                 message.chat.id, TGNotifier.platform, turn_to
             ):
@@ -732,11 +737,11 @@ class TGNotifier(Notifier):
                 limit_count = 0
             try:
                 await self._bot.send_message(user["id"], user["text"], parse_mode=parse)
-            except Exception as e:
-                self._logger.info(f"Mailing error for Telegram user {user["id"]}: {e}")
+            except (ApiTelegramException, aiohttpErrors) as e:
+                self._logger.info(f"Mailing error for Telegram user {user['id']}: {e}")
             else:
                 self._logger.debug(
-                    f"Send mailing to Telegram user {user["id"]}"
+                    f"Send mailing to Telegram user {user['id']}"
                 )
             finally:
                 limit_count += 1
@@ -748,12 +753,7 @@ class TGNotifier(Notifier):
         """
         parse = "Markdown"
         # Получаем Слово на день и публикуем
-        try:
-            await self._bot.send_message(self._channel_name, text, parse_mode=parse)
-        except Exception as e:
-            self._logger.info(f'TG posting error: {e}')
-        else:
-            self._logger.debug(f'TG channel post OK')
+        await self._bot.send_message(self._channel_name, text, parse_mode=parse)
 
     async def _make_mailing_choice(self, user_id: int):
         """

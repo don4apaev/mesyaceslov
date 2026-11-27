@@ -8,22 +8,21 @@
 # Информация о святом
 # Поддержка форматирования в ВК
 # inline-режим в тг-бота
+
 import asyncio
 import logging
 import os
 import sys
 
-from domain.errors import InitError
-from domain.ports import Notifier
 from application.answer_query import AnswerQuery
 from application.publish_daily import PublishDailyPost
-from infrastructure.sqlite_repo import UserDBRepo, DaysDBRepo
+from domain.errors import InitError
+from domain.ports import Notifier
+from infrastructure.scheduler import SchedulerService
 from infrastructure.signs_repo import SignsFileRepo
+from infrastructure.sqlite_repo import DaysDBRepo, UserDBRepo
 from infrastructure.telegram_notifier import TGNotifier
 from infrastructure.vk_notifier import VKNotifier
-from infrastructure.scheduler import SchedulerService
-from domain.errors import InitError
-
 
 TG_CHANNEL_NAME = "@nmesyaceslov"
 

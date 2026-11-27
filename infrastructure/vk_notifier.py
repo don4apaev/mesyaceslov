@@ -1,17 +1,25 @@
 #TODO
 #Учесть, что может быть 2 рассылки пользователям и создать общую очередь limit_count
- 
-from vkbottle.bot import Bot, MessageEvent, rules
-from vkbottle import Keyboard, Text, Callback, GroupEventType, API
 from asyncio import sleep
 from logging import Logger
 
-from domain.models import PlatformType, Days
-from domain.models import hours_ending, parse_mailing_time, parse_tz, make_timezone_info, make_mailing_info
-from domain.ports import Notifier, UserRepo
-from application.answer_query import AnswerQuery
-from infrastructure.decorators import except_log
+from aiohttp import ClientError as aiohttpErrors
+from vkbottle import API, Callback, GroupEventType, Keyboard, Text, VKAPIError
+from vkbottle.bot import Bot, MessageEvent, rules
+
 import domain.messages as MES
+from application.answer_query import AnswerQuery
+from domain.models import (
+    Days,
+    PlatformType,
+    hours_ending,
+    make_mailing_info,
+    make_timezone_info,
+    parse_mailing_time,
+    parse_tz,
+)
+from domain.ports import Notifier, UserRepo
+from infrastructure.decorators import except_log
 
 CMD_START = ("Начать", "Start")
 CMD_HELP = "Помощь"
@@ -127,19 +135,18 @@ class VKNotifier(Notifier):
                 ),
                 keyboard=keyboard,
             )
-            if user := await self._users.get_user_info(
+            if (user := await self._users.get_user_info(
                 message.peer_id, VKNotifier.platform
-            ):
-                if user["admin"] == True:
-                    await message.answer(
-                        MES.Admin_help.format(
-                            " или ".join([f"\"{cmd}\"" for cmd in CMD_STAT]),
-                            CMD_TO_ALL, CMD_TO_WALL
-                        ) + '\n\n' + MES.Post_help.format(
-                            CMD_WALL, CMD_WALL_TIMEZONE, 
-                            CMD_WALL_TODAY, CMD_WALL_TOMORROW
-                        )
+            )) and user["admin"] == True:
+                await message.answer(
+                    MES.Admin_help.format(
+                        " или ".join([f"\"{cmd}\"" for cmd in CMD_STAT]),
+                        CMD_TO_ALL, CMD_TO_WALL
+                    ) + '\n\n' + MES.Post_help.format(
+                        CMD_WALL, CMD_WALL_TIMEZONE, 
+                        CMD_WALL_TODAY, CMD_WALL_TOMORROW
                     )
+                )
 
         @self._bot.on.private_message(text=CMD_STAT)
         @except_log
@@ -149,23 +156,22 @@ class VKNotifier(Notifier):
             """
             text = MES.Unknown
             # Только если пользователь существует и администратор
-            if user := await self._users.get_user_info(
+            if (user := await self._users.get_user_info(
                 message.peer_id, VKNotifier.platform
-            ):
-                if user["admin"] == True:
-                    all_users = await self._users.get_users(VKNotifier.platform)
-                    p_count, g_count = [0, 0], [0, 0]
-                    for u in all_users:
-                        if u["id"] < 2000000000:
-                            counter = p_count
-                        else:
-                            counter = g_count
-                        counter[0] += 1
-                        if u["mailing"]:
-                            counter[1] += 1
-                    text = MES.Statistic.format(
-                        p_count[0], p_count[1], g_count[0], g_count[1]
-                    )
+            )) and user["admin"] == True:
+                all_users = await self._users.get_users(VKNotifier.platform)
+                p_count, g_count = [0, 0], [0, 0]
+                for u in all_users:
+                    if u["id"] < 2000000000:
+                        counter = p_count
+                    else:
+                        counter = g_count
+                    counter[0] += 1
+                    if u["mailing"]:
+                        counter[1] += 1
+                text = MES.Statistic.format(
+                    p_count[0], p_count[1], g_count[0], g_count[1]
+                )
             await message.reply(text)
 
         @self._bot.on.private_message(func=lambda m: m.text.startswith(CMD_TO_ALL))
@@ -176,36 +182,35 @@ class VKNotifier(Notifier):
             """
             text = MES.Unknown
             # Только если пользователь существует и администратор
-            if user := await self._users.get_user_info(
+            if (user := await self._users.get_user_info(
                 message.peer_id, VKNotifier.platform
-            ):
-                if user["admin"] == True:
-                    text_to_all = message.text.removeprefix(CMD_TO_ALL)
-                    all_users = await self._users.get_users(VKNotifier.platform)
-                    bad = []
-                    ok = 0
-                    limit_count = 0
-                    for u in all_users:
-                        if limit_count == 20:
-                            await sleep(1)
-                            limit_count = 0
-                        try:
-                            await self._bot.api.messages.send(
-                                peer_ids=u["id"], random_id=0, message=text_to_all
-                            )
-                        except Exception as e:
-                            bad.append(str(u["id"]))
-                            self._logger.info(
-                                f"Broadcast error for VK user {u['id']}: {e}"
-                            )
-                        else:
-                            ok += 1
-                            self._logger.debug(f"Send broadcast to VK user {u['id']}")
-                        finally:
-                            limit_count += 1
-                    text = MES.Broadcast_ok.format(ok)
-                    if len(bad):
-                        text += MES.Broadcast_bad.format(len(bad), ', '.join(bad))
+            )) and user["admin"] == True:
+                text_to_all = message.text.removeprefix(CMD_TO_ALL)
+                all_users = await self._users.get_users(VKNotifier.platform)
+                bad = []
+                ok = 0
+                limit_count = 0
+                for u in all_users:
+                    if limit_count == 20:
+                        await sleep(1)
+                        limit_count = 0
+                    try:
+                        await self._bot.api.messages.send(
+                            peer_ids=u["id"], random_id=0, message=text_to_all
+                        )
+                    except (VKAPIError, aiohttpErrors) as e:
+                        bad.append(str(u["id"]))
+                        self._logger.info(
+                            f"Broadcast error for VK user {u['id']}: {e}"
+                        )
+                    else:
+                        ok += 1
+                        self._logger.debug(f"Send broadcast to VK user {u['id']}")
+                    finally:
+                        limit_count += 1
+                text = MES.Broadcast_ok.format(ok)
+                if len(bad):
+                    text += MES.Broadcast_bad.format(len(bad), ', '.join(bad))
             await message.reply(text)
 
         @self._bot.on.private_message(func=lambda m: m.text.startswith(CMD_WALL))
@@ -216,110 +221,109 @@ class VKNotifier(Notifier):
             """
             text = MES.Unknown
             # Только если пользователь существует и администратор
-            if user := await self._users.get_user_info(
+            if (user := await self._users.get_user_info(
                 message.peer_id, VKNotifier.platform
-            ):
-                if user["admin"] == True:
-                    subcmd = message.text.removeprefix(CMD_WALL)
-                    wall = await self._users.get_channel_info(
-                            VKNotifier.platform
+            )) and user["admin"] == True:
+                subcmd = message.text.removeprefix(CMD_WALL)
+                wall = await self._users.get_channel_info(
+                        VKNotifier.platform
+                    )
+                if subcmd == '':
+                    # Только запрос - вернуть настройки
+                    tz = wall["timezone"]-3
+                    if tz < 0:
+                        tz_suf = f"{tz}."
+                    elif tz > 0:
+                        tz_suf = f"+{tz}."
+                    else:
+                        tz_suf = "."
+                    text = MES.Post_tz.format(tz_suf)
+                    if wall["today"] is not None:
+                        time = (wall["today"] + wall["timezone"]) % 24
+                        td_suf = MES.Mailing_info_time_on.format(
+                            time,
+                            hours_ending(time)
                         )
-                    if subcmd == '':
-                        # Только запрос - вернуть настройки
-                        tz = wall["timezone"]-3
+                    else:
+                        td_suf = MES.Mailing_info_time_off
+                    text += "\n" + MES.Post_today.format(td_suf)
+                    if wall["tomorrow"] is not None:
+                        time = (wall["tomorrow"] + wall["timezone"]) % 24
+                        tm_suf = MES.Mailing_info_time_on.format(
+                            time,
+                            hours_ending(time)
+                        )
+                    else:
+                        tm_suf = MES.Mailing_info_time_off
+                    text += "\n" + MES.Post_tomorrow.format(tm_suf)
+                elif subcmd.startswith(CMD_WALL_TIMEZONE):
+                    # Редактирование часового пояса
+                    val = subcmd.removeprefix(CMD_WALL_TIMEZONE)
+                    tz = parse_tz(val)
+                    if tz is None:
+                        text = MES.Post_tz_error.format(val)
+                    else:
+                        timezone = tz + 3
+                        await self._users.set_channel_timezone(
+                            VKNotifier.platform,
+                            timezone
+                        )
                         if tz < 0:
                             tz_suf = f"{tz}."
-                        elif tz > 0:
+                        if tz > 0:
                             tz_suf = f"+{tz}."
                         else:
                             tz_suf = "."
                         text = MES.Post_tz.format(tz_suf)
-                        if wall["today"] is not None:
-                            time = (wall["today"] + wall["timezone"]) % 24
-                            td_suf = MES.Mailing_info_time_on.format(
-                                time,
-                                hours_ending(time)
-                            )
-                        else:
-                            td_suf = MES.Mailing_info_time_off
-                        text += "\n" + MES.Post_today.format(td_suf)
-                        if wall["tomorrow"] is not None:
-                            time = (wall["tomorrow"] + wall["timezone"]) % 24
-                            tm_suf = MES.Mailing_info_time_on.format(
-                                time,
-                                hours_ending(time)
-                            )
-                        else:
-                            tm_suf = MES.Mailing_info_time_off
-                        text += "\n" + MES.Post_tomorrow.format(tm_suf)
-                    elif subcmd.startswith(CMD_WALL_TIMEZONE):
-                        # Редактирование часового пояса
-                        val = subcmd.removeprefix(CMD_WALL_TIMEZONE)
-                        tz = parse_tz(val)
-                        if tz is None:
-                            text = MES.Post_tz_error.format(val)
-                        else:
-                            timezone = tz + 3
-                            await self._users.set_channel_timezone(
-                                VKNotifier.platform,
-                                timezone
-                            )
-                            if tz < 0:
-                                tz_suf = f"{tz}."
-                            if tz > 0:
-                                tz_suf = f"+{tz}."
-                            else:
-                                tz_suf = "."
-                            text = MES.Post_tz.format(tz_suf)
-                    elif subcmd.startswith(CMD_WALL_TODAY):
-                        # Редактирование публикации святых на сегодня
-                        val = subcmd.removeprefix(CMD_WALL_TODAY)
-                        time = parse_mailing_time(val)
-                        if time is None:
-                            db_time = time
-                        else:
-                            db_time = (time - wall["timezone"]) % 24
-                        await self._users.set_channel_today_time(
-                            VKNotifier.platform,
-                            db_time
-                        )
-                        if time is not None:
-                            td_suf = MES.Mailing_info_time_on.format(
-                                time,
-                                hours_ending(time)
-                            )
-                        else:
-                            td_suf = MES.Mailing_info_time_off
-                        text = MES.Post_today.format(td_suf)
-                    elif subcmd.startswith(CMD_WALL_TOMORROW):
-                        # Редактирование публикации святых на сегодня
-                        val = subcmd.removeprefix(CMD_WALL_TOMORROW)
-                        time = parse_mailing_time(val)
-                        if time is None:
-                            db_time = time
-                        else:
-                            db_time = (time - wall["timezone"]) % 24
-                        await self._users.set_channel_tomorrow_time(
-                            VKNotifier.platform,
-                            db_time
-                        )
-                        if time is not None:
-                            tm_suf = MES.Mailing_info_time_on.format(
-                                time,
-                                hours_ending(time)
-                            )
-                        else:
-                            tm_suf = MES.Mailing_info_time_off
-                        text = MES.Post_tomorrow.format(tm_suf)
+                elif subcmd.startswith(CMD_WALL_TODAY):
+                    # Редактирование публикации святых на сегодня
+                    val = subcmd.removeprefix(CMD_WALL_TODAY)
+                    time = parse_mailing_time(val)
+                    if time is None:
+                        db_time = time
                     else:
-                        # Ошибка распознавания
-                        text = (
-                            MES.Post_parse_error.format(subcmd) + '\n\n' + 
-                            MES.Post_help.format(
-                                CMD_WALL, CMD_WALL_TIMEZONE, 
-                                CMD_WALL_TODAY, CMD_WALL_TOMORROW
-                            )
+                        db_time = (time - wall["timezone"]) % 24
+                    await self._users.set_channel_today_time(
+                        VKNotifier.platform,
+                        db_time
+                    )
+                    if time is not None:
+                        td_suf = MES.Mailing_info_time_on.format(
+                            time,
+                            hours_ending(time)
                         )
+                    else:
+                        td_suf = MES.Mailing_info_time_off
+                    text = MES.Post_today.format(td_suf)
+                elif subcmd.startswith(CMD_WALL_TOMORROW):
+                    # Редактирование публикации святых на сегодня
+                    val = subcmd.removeprefix(CMD_WALL_TOMORROW)
+                    time = parse_mailing_time(val)
+                    if time is None:
+                        db_time = time
+                    else:
+                        db_time = (time - wall["timezone"]) % 24
+                    await self._users.set_channel_tomorrow_time(
+                        VKNotifier.platform,
+                        db_time
+                    )
+                    if time is not None:
+                        tm_suf = MES.Mailing_info_time_on.format(
+                            time,
+                            hours_ending(time)
+                        )
+                    else:
+                        tm_suf = MES.Mailing_info_time_off
+                    text = MES.Post_tomorrow.format(tm_suf)
+                else:
+                    # Ошибка распознавания
+                    text = (
+                        MES.Post_parse_error.format(subcmd) + '\n\n' + 
+                        MES.Post_help.format(
+                            CMD_WALL, CMD_WALL_TIMEZONE, 
+                            CMD_WALL_TODAY, CMD_WALL_TOMORROW
+                        )
+                    )
             await message.reply(text)
 
         @self._bot.on.private_message(func=lambda m: m.text.startswith(CMD_TO_WALL))
@@ -330,23 +334,22 @@ class VKNotifier(Notifier):
             """
             text = MES.Unknown
             # Только если пользователь существует и администратор
-            if user := await self._users.get_user_info(
+            if (user := await self._users.get_user_info(
                 message.peer_id, VKNotifier.platform
-            ):
-                if user["admin"] == True:
-                    text_to_wall = message.text.removeprefix(CMD_TO_WALL)
-                    try:
-                        await self._api.wall.post(
-                            message=text_to_wall,
-                            from_group=1,
-                            owner_id=self._group_id
-                        )
-                    except Exception as e:
-                        text = MES.Post_error.format(e)
-                        self._logger.info(f'VK wall posting error: {e}')
-                    else:
-                        text = MES.Post_success
-                        self._logger.debug(text)
+            )) and user["admin"] == True:
+                text_to_wall = message.text.removeprefix(CMD_TO_WALL)
+                try:
+                    await self._api.wall.post(
+                        message=text_to_wall,
+                        from_group=1,
+                        owner_id=self._group_id
+                    )
+                except (VKAPIError, aiohttpErrors) as e:
+                    text = MES.Post_error.format(e)
+                    self._logger.info(f'VK wall posting error: {e}')
+                else:
+                    text = MES.Post_success
+                    self._logger.debug(text)
             await message.reply(text)
 
         @self._bot.on.message(
@@ -500,7 +503,7 @@ class VKNotifier(Notifier):
             """
             Обработка команды /mailing - переключить и запросить дальнейшие действия
             """
-            turn_to = True if event.payload["set"] == BTN_ON else False
+            turn_to = event.payload["set"] == BTN_ON
             if await self._users.set_user_mailing(
                 event.peer_id, VKNotifier.platform, turn_to
             ):
@@ -821,11 +824,11 @@ class VKNotifier(Notifier):
                 await self._bot.api.messages.send(
                     peer_ids=user["id"], random_id=0, message=self._strip_text(user["text"])
                 )
-            except Exception as e:
-                self._logger.info(f"Mailing error for VK user {user["id"]}: {e}")
+            except (VKAPIError, aiohttpErrors) as e:
+                self._logger.info(f"Mailing error for VK user {user['id']}: {e}")
             else:
                 self._logger.debug(
-                    f"Send mailing to VK user {user["id"]}"
+                    f"Send mailing to VK user {user['id']}"
                 )
             finally:
                 limit_count += 1
@@ -836,18 +839,13 @@ class VKNotifier(Notifier):
         Опубликовать запись на стене
         """
         # Получаем Слово на день и публикуем
-        user = await self._users.get_channel_info(VKNotifier.platform)
         text = self._strip_text(text)
-        try:
-            await self._api.wall.post(
-                            message=text,
-                            from_group=True,
-                            owner_id=self._group_id
-                        )
-        except Exception as e:
-            self._logger.info(f'VK posting error: {e}')
-        else:
-            self._logger.debug(f'VK wall post OK')
+        await self._api.wall.post(
+                        message=text,
+                        from_group=True,
+                        owner_id=self._group_id
+                    )
+        self._logger.debug('VK wall post OK')
 
     def _add_menu_buttons(self, keyboard):
         keyboard.add(Text("\N{HOURGLASS}" + CMD_YESTERDAY))

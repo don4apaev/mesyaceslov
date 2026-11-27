@@ -1,5 +1,5 @@
-from typing import Protocol
 from datetime import date
+from typing import Protocol
 
 
 class UserRepo(Protocol):
