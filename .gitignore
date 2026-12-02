@@ -2,6 +2,6 @@ __pycache__/
 docs/
 .venv/
 uv.lock
-data/users.db
+data/*.db
 log
 *.sh
