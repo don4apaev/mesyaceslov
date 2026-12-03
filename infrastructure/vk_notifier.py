@@ -19,7 +19,7 @@ from domain.models import (
     parse_tz,
 )
 from domain.ports import Notifier, UserRepo
-from infrastructure.decorators import except_log
+from infrastructure.decorators import except_log, except_self_log
 
 CMD_START = ("Начать", "Start")
 CMD_HELP = "Помощь"
@@ -78,7 +78,7 @@ class VKNotifier(Notifier):
         @self._bot.on.message(
             func=lambda m: m.text.endswith(CMD_START) or m.text.startswith(CMD_START)
         )
-        @except_log
+        @except_log(self._logger)
         async def welcome_send(message):
             """
             Начало работы с ботом: оповещение и опрос
@@ -115,7 +115,7 @@ class VKNotifier(Notifier):
         @self._bot.on.message(
             func=lambda m: m.text.endswith(CMD_MENU) or m.text.startswith(CMD_MENU)
         )
-        @except_log
+        @except_log(self._logger)
         async def help_send(message):
             """
             Подсказка - вывод доступных команд
@@ -149,7 +149,7 @@ class VKNotifier(Notifier):
                 )
 
         @self._bot.on.private_message(text=CMD_STAT)
-        @except_log
+        @except_log(self._logger)
         async def stat_send(message):
             """
             Статистика по боту
@@ -175,7 +175,7 @@ class VKNotifier(Notifier):
             await message.reply(text)
 
         @self._bot.on.private_message(func=lambda m: m.text.startswith(CMD_TO_ALL))
-        @except_log
+        @except_log(self._logger)
         async def send_from_admin_to_all(message):
             """
             Статистика по боту
@@ -214,7 +214,7 @@ class VKNotifier(Notifier):
             await message.reply(text)
 
         @self._bot.on.private_message(func=lambda m: m.text.startswith(CMD_WALL))
-        @except_log
+        @except_log(self._logger)
         async def wall_edit(message):
             """
             Управление публикациями на стене
@@ -228,6 +228,9 @@ class VKNotifier(Notifier):
                 wall = await self._users.get_channel_info(
                         VKNotifier.platform
                     )
+                if wall is None:
+                    await self._bot.reply_to(message, MES.Wall_Error)
+                    return
                 if subcmd == '':
                     # Только запрос - вернуть настройки
                     tz = wall["timezone"]-3
@@ -327,7 +330,7 @@ class VKNotifier(Notifier):
             await message.reply(text)
 
         @self._bot.on.private_message(func=lambda m: m.text.startswith(CMD_TO_WALL))
-        @except_log
+        @except_log(self._logger)
         async def post_from_admin_to_wall(message):
             """
             Управление публикациями на стене
@@ -365,7 +368,7 @@ class VKNotifier(Notifier):
                 )
             )
         )
-        @except_log
+        @except_log(self._logger)
         async def slovo_reply_commands(message):
             """
             Обработка команд /today, /tomorrow, /yesterday - показать кнопки
@@ -389,7 +392,7 @@ class VKNotifier(Notifier):
         #     MessageEvent,
         #     rules.FuncRule(lambda m: m.payload.get("cmd") in (BTN_SIGN, BTN_HOLY)),
         # )
-        # @except_log
+        # @except_log(self._logger)
         # async def slovo_send_by_request(event):
         #     """
         #     Обработка команд /today, /tomorrow, /yesterday - результат нажатия кнопки
@@ -430,7 +433,7 @@ class VKNotifier(Notifier):
             func=lambda m: m.text.endswith(CMD_TIMEZONE)
             or m.text.startswith(("\N{GLOBE WITH MERIDIANS}", CMD_TIMEZONE))
         )
-        @except_log
+        @except_log(self._logger)
         async def timezone_start_choice(message):
             """
             Обработка команды /timezone - спросить, что делаем
@@ -454,7 +457,7 @@ class VKNotifier(Notifier):
             MessageEvent,
             rules.PayloadRule({"cmd": BTN_TZ_CHANGE}),
         )
-        @except_log
+        @except_log(self._logger)
         async def timezone_change(event):
             """
             Обработка команды /timezone - запросить и ожидать ввод
@@ -483,7 +486,7 @@ class VKNotifier(Notifier):
             func=lambda m: m.text.endswith(CMD_MAILING)
             or m.text.startswith(("\N{ENVELOPE}", CMD_MAILING))
         )
-        @except_log
+        @except_log(self._logger)
         async def mailing_start_choice(message):
             """
             Обработка команды /mailing - спросить, что делаем
@@ -498,7 +501,7 @@ class VKNotifier(Notifier):
             MessageEvent,
             rules.FuncRule(lambda m: isinstance(m.payload, dict) and m.payload.get("cmd") == BTN_ML_TURN_TO),
         )
-        @except_log
+        @except_log(self._logger)
         async def mailing_turn(event):
             """
             Обработка команды /mailing - переключить и запросить дальнейшие действия
@@ -519,7 +522,7 @@ class VKNotifier(Notifier):
             MessageEvent,
             rules.FuncRule(lambda m: isinstance(m.payload, dict) and m.payload.get("cmd") == BTN_ML_TIME_EDIT),
         )
-        @except_log
+        @except_log(self._logger)
         async def mailing_edit_choice(event):
             """event.peer_id
             Обработка команды /mailing - запросить дальнейшие действия с рассылкой
@@ -583,7 +586,7 @@ class VKNotifier(Notifier):
             MessageEvent,
             rules.PayloadRule({"cmd": BTN_ML_TIME_BACK}),
         )
-        @except_log
+        @except_log(self._logger)
         async def mailing_return_to_start_choice(event):
             """
             Обработка команды /mailing - вернуться к главному меню
@@ -601,7 +604,7 @@ class VKNotifier(Notifier):
                 and m.payload.get("set") == BTN_ON
             ),
         )
-        @except_log
+        @except_log(self._logger)
         async def mailing_time_change(event):
             """
             Обработка команды /mailing - запросить и ожидать ввод вермя рассылки
@@ -643,7 +646,7 @@ class VKNotifier(Notifier):
                 and m.payload.get("set") == BTN_OFF
             ),
         )
-        @except_log
+        @except_log(self._logger)
         async def mailing_off_change(event):
             """
             Обработка команды /mailing - отключить рассылку и запросить дальнейшие действия
@@ -666,7 +669,7 @@ class VKNotifier(Notifier):
             MessageEvent,
             rules.PayloadRule({"cmd": BTN_CANCEL}),
         )
-        @except_log
+        @except_log(self._logger)
         async def editing_cancel_edit(event):
             """
             Обработка команды /mailing и /timezone - ничего не менять
@@ -695,7 +698,7 @@ class VKNotifier(Notifier):
                 await event.send_message(text, keyboard=keyboard)
 
         @self._bot.on.message()
-        @except_log
+        @except_log(self._logger)
         async def over_parse(message):
             """
             Обрабка всего прочего:
@@ -808,7 +811,7 @@ class VKNotifier(Notifier):
 
         return run_polling()
 
-    @except_log
+    @except_self_log
     async def send_mailing(self, users: tuple[dict]):
         """
         Отправить сообщение с рассылкой
@@ -833,7 +836,7 @@ class VKNotifier(Notifier):
             finally:
                 limit_count += 1
 
-    @except_log
+    @except_self_log
     async def post_to_channel(self, text: str):
         """
         Опубликовать запись на стене

@@ -89,9 +89,9 @@ def apply_rule(rule_name: str, params: dict, year: int) -> date:
         )
     elif rule_name == "leap_year":
         if year % 4 == 0:
-            rule_g_date = date(year, 2, 29)
+            rule_g_date = julian_to_gregorian(date(year, 2, 29))
         else:
-            rule_g_date = date(year, 2, 28)
+            rule_g_date = julian_to_gregorian(date(year, 2, 28))
     else:
         raise ValueError(f"Unknown rule: {rule_name}")
     return rule_g_date

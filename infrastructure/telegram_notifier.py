@@ -21,7 +21,7 @@ from domain.models import (
     parse_tz,
 )
 from domain.ports import Notifier, UserRepo
-from infrastructure.decorators import except_log
+from infrastructure.decorators import except_log, except_self_log
 
 CMD_START = "start"
 CMD_HELP = "help"
@@ -50,11 +50,6 @@ BTN_ML_TIME_SET = f"{CMD_MAILING}_time_"
 BTN_ON = "on_"
 BTN_OFF = "off_"
 
-Admin_help = (
-    f"Для проказа статистики используй \"/{CMD_STAT}\".\n"
-    f"Для рассылки используй \"{CMD_TO_ALL}\"."
-)
-
 class TGNotifier(Notifier):
     platform = PlatformType.TG.value
 
@@ -74,7 +69,7 @@ class TGNotifier(Notifier):
         self._user_inreract: dict[int, dict] = {}
 
         @self._bot.message_handler(commands=[CMD_START])
-        @except_log
+        @except_log(self._logger)
         async def welcome_send(message):
             """
             Начало работы с ботом: оповещение и опрос
@@ -109,7 +104,7 @@ class TGNotifier(Notifier):
                 await self._bot.send_message(message.chat.id, text)
 
         @self._bot.message_handler(commands=[CMD_HELP])
-        @except_log
+        @except_log(self._logger)
         async def help_send(message):
             """
             Подсказка - вывод доступных команд
@@ -137,7 +132,7 @@ class TGNotifier(Notifier):
                 )
 
         @self._bot.message_handler(commands=[CMD_STAT], chat_types=["private"])
-        @except_log
+        @except_log(self._logger)
         async def stat_send(message):
             """
             Статистика по боту
@@ -165,7 +160,7 @@ class TGNotifier(Notifier):
         @self._bot.message_handler(
             func=lambda m: m.text.startswith(CMD_TO_ALL), chat_types=["private"]
         )
-        @except_log
+        @except_log(self._logger)
         async def send_from_admin_to_all(message):
             """
             Статистика по боту
@@ -209,7 +204,7 @@ class TGNotifier(Notifier):
         @self._bot.message_handler(
             func=lambda m: m.text.startswith(CMD_CHANNEL), chat_types=["private"]
         )
-        @except_log
+        @except_log(self._logger)
         async def wall_edit(message):
             """
             Управление публикациями на стене
@@ -221,6 +216,9 @@ class TGNotifier(Notifier):
             )) and user["admin"] == True:
                 subcmd = message.text.removeprefix(CMD_CHANNEL)
                 wall = await self._users.get_channel_info(TGNotifier.platform)
+                if wall is None:
+                    await self._bot.reply_to(message, MES.Wall_Error)
+                    return
                 if subcmd == '':
                     # Только запрос - вернуть настройки
                     tz = wall["timezone"]-3
@@ -322,7 +320,7 @@ class TGNotifier(Notifier):
         @self._bot.message_handler(
             func=lambda m: m.text.startswith(CMD_TO_CHANNEL), chat_types=["private"]
         )
-        @except_log
+        @except_log(self._logger)
         async def post_from_admin_to_channel(message):
             """
             Управление публикациями на стене
@@ -344,7 +342,7 @@ class TGNotifier(Notifier):
             await self._bot.reply_to(message, text)
 
         @self._bot.message_handler(commands=[CMD_TODAY, CMD_TOMORROW, CMD_YESTERDAY])
-        @except_log
+        @except_log(self._logger)
         async def slovo_reply_commands(message):
             """
             Обработка команд /today, /tomorrow, /yesterday - показать кнопки
@@ -365,7 +363,7 @@ class TGNotifier(Notifier):
         # @self._bot.callback_query_handler(
         #     func=lambda call: call.data[:5] in (BTN_SIGN, BTN_HOLY)
         # )
-        # @except_log
+        # @except_log(self._logger)
         # async def slovo_send_by_request(call):
         #     """
         #     Обработка команд /today, /tomorrow, /yesterday - результат нажатия кнопки
@@ -403,7 +401,7 @@ class TGNotifier(Notifier):
             self._logger.debug(f"Send Slovo for request of TG user {message.chat.id}")
 
         @self._bot.message_handler(commands=[CMD_TIMEZONE])
-        @except_log
+        @except_log(self._logger)
         async def timezone_start_choice(message):
             """
             Обработка команды /timezone - спросить, что делаем
@@ -429,7 +427,7 @@ class TGNotifier(Notifier):
             await self._bot.send_message(message.chat.id, text, reply_markup=keyboard)
 
         @self._bot.callback_query_handler(func=lambda call: call.data == BTN_TZ_CHANGE)
-        @except_log
+        @except_log(self._logger)
         async def timezone_change(call):
             """
             Обработка команды /timezone - запросить и ожидать ввод
@@ -454,7 +452,7 @@ class TGNotifier(Notifier):
             )
 
         @self._bot.message_handler(commands=[CMD_MAILING])
-        @except_log
+        @except_log(self._logger)
         async def mailing_start_choice(message):
             """
             Обработка команды /mailing - спросить, что делаем
@@ -467,7 +465,7 @@ class TGNotifier(Notifier):
         @self._bot.callback_query_handler(
             func=lambda call: call.data == BTN_ML_TIME_BACK
         )
-        @except_log
+        @except_log(self._logger)
         async def mailing_return_to_start_choice(call):
             """
             Обработка команды /mailing - вернуться к главному меню
@@ -485,7 +483,7 @@ class TGNotifier(Notifier):
         @self._bot.callback_query_handler(
             func=lambda call: call.data.startswith(BTN_ML_TURN_TO)
         )
-        @except_log
+        @except_log(self._logger)
         async def mailing_turn(call):
             """
             Обработка команды /mailing - переключить и запросить дальнейшие действия
@@ -510,7 +508,7 @@ class TGNotifier(Notifier):
         @self._bot.callback_query_handler(
             func=lambda call: call.data[:13] == BTN_ML_TIME_EDIT
         )
-        @except_log
+        @except_log(self._logger)
         async def mailing_edit_choice(call):
             """
             Обработка команды /mailing - запросить дальнейшие действия с рассылкой
@@ -559,7 +557,7 @@ class TGNotifier(Notifier):
         @self._bot.callback_query_handler(
             func=lambda call: call.data[:16] == f"{BTN_ML_TIME_SET}{BTN_ON}"
         )
-        @except_log
+        @except_log(self._logger)
         async def mailing_time_change(call):
             """
             Обработка команды /mailing - запросить и ожидать ввод вермя рассылки
@@ -594,7 +592,7 @@ class TGNotifier(Notifier):
         @self._bot.callback_query_handler(
             func=lambda call: call.data[:17] == f"{BTN_ML_TIME_SET}{BTN_OFF}"
         )
-        @except_log
+        @except_log(self._logger)
         async def mailing_off_change(call):
             """
             Обработка команды /mailing - отключить рассылку и запросить дальнейшие действия
@@ -619,7 +617,7 @@ class TGNotifier(Notifier):
             )
 
         @self._bot.callback_query_handler(func=lambda call: call.data == BTN_CANCEL)
-        @except_log
+        @except_log(self._logger)
         async def editing_cancel_edit(call):
             """
             Обработка команды /mailing и /timezone - ничего не менять
@@ -644,7 +642,7 @@ class TGNotifier(Notifier):
                 )
 
         @self._bot.message_handler()
-        @except_log
+        @except_log(self._logger)
         async def over_parse(message):
             """
             Обрабка всего прочего:
@@ -724,7 +722,7 @@ class TGNotifier(Notifier):
         """
         return self._bot.polling()
 
-    @except_log
+    @except_self_log
     async def send_mailing(self, users: tuple[dict]):
         """
         Отправить сообщение с рассылкой
@@ -746,7 +744,7 @@ class TGNotifier(Notifier):
             finally:
                 limit_count += 1
 
-    @except_log
+    @except_self_log
     async def post_to_channel(self, text: str):
         """
         Опубликовать запись в канале

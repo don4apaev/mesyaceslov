@@ -33,7 +33,7 @@ async def init_users_db(db_path: Path, seed_dir: Path, logger: Logger) -> None:
         )
         if await cursor.fetchone() is not None:
             return
-        logger.info("Don't find Users DB at %s creating it.")
+        logger.info("Don't find Users DB at %s creating it.", db_path)
         sql = (seed_dir / USERS_SEED_FILE).read_text(encoding="utf-8")
         await db.executescript(sql)
         await db.commit()
@@ -51,7 +51,7 @@ async def init_mesyaceslov_db(db_path: Path, seed_dir: Path, logger: Logger) -> 
             if (count := await cursor.fetchone()) and count[0] > 0:
                 return
 
-        logger.info("Don't find Mesyaceslov DB at %s creating it.")
+        logger.info("Don't find Mesyaceslov DB at %s creating it.", db_path)
         # initialize if not
         for name in MS_SEED_FILES:
             sql = (seed_dir / name).read_text(encoding="utf-8")
