@@ -155,6 +155,15 @@ class UserDBRepo(SQLiteRepo, UserRepo):
                     return ()
                 return tuple(dict(zip(keys, user)) for user in users)
 
+    async def get_admins(self, platform: int) -> tuple:
+        async with self.lock:
+            sql_req = "SELECT id FROM users WHERE type=? AND admin=1"
+            async with self.db.execute(sql_req, (platform,)) as cursor:
+                admins = await cursor.fetchall()
+                if len(admins) == 0:
+                    return ()
+                return tuple(admin[0] for admin in admins)
+
 
 class DaysDBRepo(SQLiteRepo, DaysRepo):
     def __init__(self, db_name: Path, logger: Logger):
