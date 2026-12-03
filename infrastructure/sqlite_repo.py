@@ -1,25 +1,34 @@
 import asyncio
+import json
 import xml.etree.ElementTree as ET
 from datetime import date, timedelta
 from logging import Logger
+from pathlib import Path
 
 import aiohttp
 import aiosqlite
 
-from domain.calendar import get_crowning, get_fasting, get_fasting_type, get_g_holyday
-from domain.errors import DateDBError
+from domain.calendar import (
+    get_crowning,
+    get_fasting,
+    get_fasting_type,
+    gregorian_to_julian,
+)
+from domain.errors import DateDBError, UpdateError
 from domain.ports import DaysRepo, UserRepo
+from domain.transitive import update_transitive_dates
 
 CHANNEL_DB_ID = 0
 
 class SQLiteRepo:
-    def __init__(self, db_name: str, logger: Logger):
+    def __init__(self, db_name: Path, logger: Logger):
         self.lock = asyncio.Lock()
         self.db_name = db_name
         self._logger = logger
 
     async def __aenter__(self):
         self.db = await aiosqlite.connect(self.db_name)
+        await self.db.execute("PRAGMA foreign_keys = ON")
         return self
 
     async def __aexit__(self, exc_type, exc_value, traceback):
@@ -148,7 +157,7 @@ class UserDBRepo(SQLiteRepo, UserRepo):
 
 
 class DaysDBRepo(SQLiteRepo, DaysRepo):
-    def __init__(self, db_name: str, logger: Logger):
+    def __init__(self, db_name: Path, logger: Logger):
         super().__init__(db_name=db_name, logger=logger)
         self._limit = 5
         self._days_cache: dict[date, tuple]  = {}
@@ -156,151 +165,56 @@ class DaysDBRepo(SQLiteRepo, DaysRepo):
         
     async def __aenter__(self):
         await SQLiteRepo.__aenter__(self)
-        sql_req = "SELECT current FROM year"
+        sql_req = "SELECT gregorian FROM current_year"
         async with self.db.execute(sql_req) as cursor:
             self._table_year = (await cursor.fetchone())[0]
 
-    async def fill_daytable(self) -> None:
+    async def update_database(self) -> None:
         """
         Обновить данные в days
         """
-        holydays = {}
         cur_year = self._table_year + 1
         try:
             # Скачать и распаковать производственный календарь
-            url = f"https://xmlcalendar.ru/data/ru/{cur_year}/calendar.xml"
-            self._logger.debug(f"Download calendar from {url}")
-            async with aiohttp.ClientSession() as session, session.get(url) as response:
-                calendar = (await response.read()).decode()
-            root = ET.fromstring(calendar)
-            xmldays = root.find("days")
-            if xmldays is None:
-                self._logger.error(
-                    "No days in XML calendar"
-                )
-                return
-            for day in xmldays:
-                # В XML теги <days>:
-                #     d - дата в формате ММ.ДД.
-                #     t - тип записи: см. workday_types
-                #     h - ссылкой на идентификатор праздника из <holidays>.
-                #     f - дата с которой был перенесен выходной день в формате ММ.ДД
-                d_attr = day.get("d")
-                t_attr = day.get("t")
-                if d_attr is None or t_attr is None:
-                    continue
-                xml_date = d_attr.split(".")
-                holydays[int(xml_date[0]) * 100 + int(xml_date[1])] = int(t_attr)
-                self._logger.debug(f"Get days: {holydays}")
+            self._logger.debug(f"Download calendar for {cur_year}")
+            holydays = await get_work_calendar(cur_year)
+            self._logger.debug(f"Get days: {holydays}")
 
             # Обновить год в таблице
             sql_req = (
-                "UPDATE year SET current = ? WHERE current=?"
+                "INSERT OR REPLACE INTO current_year (id, gregorian) VALUES (1, ?)"
             )
-            await self.db.execute(sql_req, (cur_year, self._table_year))
+            await self.db.execute(sql_req, (cur_year,))
 
-            # Перенести последние 4 дня текущего года в пердыдущий
+            # Перенести декабрь текущего года в пердыдущий
             sql_req = (
-                "SELECT day, work, fasting, f_type, crowning, holy FROM days "
-                "WHERE month=12 AND day > 27"
+                "SELECT g_day, work_id, fasting_id, fasting_type_id, crowning_id, j_month, j_day "
+                "FROM days WHERE g_month=12"
             )
             async with self.db.execute(sql_req) as cursor:
                 old_days = await cursor.fetchall()
             sql_req = (
-                "INSERT OR REPLACE INTO days (month, day, work, fasting, f_type, crowning, holy) "
-                "VALUES (-1, ?, ?, ?, ?, ?, ?)"
+                "INSERT OR REPLACE INTO days "
+                "(g_month, g_day, work_id, fasting_id, "
+                "fasting_type_id, crowning_id, j_month, j_day) "
+                "VALUES (-1, ?, ?, ?, ?, ?, ?, ?)"
             )
             cursor = await self.db.executemany(sql_req, old_days)
-
+            year_days = fill_days_info(cur_year, holydays)
             # Заполнить даты в календаре на год
-            all_days = []
-            iter_date = date(year=cur_year, month=1, day=1)
-            while iter_date.year == cur_year:
-                if not (day_type := holydays.get(iter_date.month * 100 + iter_date.day)):
-                    day_type = 3 if iter_date.isoweekday() < 6 else 1
-                fasting = get_fasting(iter_date, cur_year)
-                f_type = get_fasting_type(iter_date, cur_year)
-                crowning = get_crowning(iter_date, cur_year)
-                g_holyday = get_g_holyday(iter_date, cur_year)
-                all_days.append((
-                    day_type, fasting, f_type, crowning,
-                    g_holyday, iter_date.month, iter_date.day
-                ))
-                iter_date += timedelta(days=1)
             sql_req = (
-                "UPDATE days SET (work, fasting, f_type, crowning, holy) = "
-                "(?, ?, ?, ?, ?) WHERE month=? AND day=?"
+                "UPDATE days SET (work_id, fasting_id, fasting_type_id, crowning_id, j_month, j_day) = "
+                "(?, ?, ?, ?, ?, ?) WHERE g_month=? AND g_day=?"
             )
-            cursor = await self.db.executemany(sql_req, all_days)
+            cursor = await self.db.executemany(sql_req, year_days)
 
-            # Обновить данные в saints
             # Обновить даты переходящих праздников
-            # 1-18 - великие праздники
-            # 104 - первое вск после 31 окт
-            # 230 - ближайшее вск к 23 ноя
-            # 485 - первое вскр после Р или пн, если Р в вскр
-            # 561 - первая суб по Богоявлению
-            # 653 - вскр: 7; до 7, если оно пн-ср; после 7, если чт-сб
-            # 695 - 1 вскр после 11 фев
-            # 761 - чтв Сырной седмицы
-            # 769-803 - +/- 1 день в зависимости от високосности
-            # 804 - сб 1 седмицы Великого поста
-            # 805-827 - +/- 1 день в зависимости от високосности
-            # 845 - второе вскр Великого поста
-            # 849 - второе вскр Великого поста
-            # 933 - четвёртое вскр Великого поста
-            # 966 - пятое вскр Великого поста
-            # 996 - шетая субб Великого поста
-            # 1057 - вторник Светлой седмицы
-            # 1061 - вторник Светлой седмицы
-            # 1062 - вторник Светлой седмицы
-            # 1063 - вторник Светлой седмицы
-            # 1068 - среда Светлой седмицы
-            # 1077 - пятница Светлой седмицы
-            # 1129 - 2 вскр после Пасхи
-            # 1136 - 2 вскр после Пасхи
-            # 1213 - 4 вскр после Пасхи
-            # 1214 - 4 вскр после Пасхи
-            # 1235 - 25 день по Пасхе
-            # 1236 - 25 день по Пасхе
-            # 1258 - 4 субб после Пасхи
-            # 1338 - в день Вознесенья
-            # 1360 - 1 вскр после/на 1 июня
-            # 1361 - 6 вскр после Пасхи
-            # 1362 - 6 вскр после Пасхи
-            # 1384 - среда по Вознесении
-            # 1391 - четверг по Вознесении
-            # 1406 - пн после Пятидесятницы
-            # 1414 - пн после Пятидесятницы
-            # 1415 - пн после Пятидесятницы
-            # 1438 - чт после Пятидесятницы
-            # 1452 - вс после Пятидесятницы
-            # 1453 - вс после Пятидесятницы
-            # 1485 - первая пт Апостолького поста
-            # 1490 - 8 вскр после Пасхи
-            # 1491 - 8 вскр после Пасхи
-            # 1504 - 2 вс после Пятидесятницы
-            # 1561-1567 - 3 вс после Пятидесятницы
-            # 1607 - 4 вс после Пятидесятницы
-            # 1608 - вс после 1 июля
-            # 1649-1651 - вс после 12 июля
-            # 1652 - вс после 10 июля
-            # 1768 - ближайшее вс к 29 июля
-            # 1812 - вс перед 10 августа
-            # 1943 - вс после 19 автуста
-            # 1997 - вс перед/на 31 августа
-            # 1999 - вс после 28 августа
-            # 2036 - вс перед 11 сентября
-            # 2076 - вс перед 19 сентября
-            # 2077 - вс после 8 сентября
-            # 2078 - вс ближайшее к 13 сентября
-            # 2139 - вс после 20 сентября
-            # 2140 - вс после 16 сентября
-            # 2260 - ближайшее вс к 3 октября
+            await update_transitive_events(self.db, cur_year)
+
             await self.db.commit()
             self._table_year = cur_year
         except Exception:
-            self.db.rollback()
+            await self.db.rollback()
             self._logger.exception(
                 "Some exception while updatiing days"
             )
@@ -313,14 +227,16 @@ class DaysDBRepo(SQLiteRepo, DaysRepo):
             return self._days_cache[day_date]
         try:
             sql_req = (
-                "SELECT D.name, W.name, F.name, T.name, C.name, S.name "
+                "SELECT D.name, W.name, F.name, T.name, C.name, "
+                "(SELECT E.title FROM ortodox_events AS E "
+                "WHERE E.j_month = D.j_month AND E.j_day = D.j_day "
+                "AND E.sign = 1 LIMIT 1) AS holy "
                 "FROM days AS D "
-                "JOIN workday_types AS W ON W.id=D.work "
-                "JOIN fasting_name AS F ON F.id=D.fasting "
-                "JOIN fasting_type AS T ON T.id=D.f_type "
-                "JOIN crowning_types AS C ON C.id=D.crowning "
-                "JOIN saints AS S ON S.id=D.holy "
-                "WHERE D.month=? AND D.day=?"
+                "JOIN work_meaning AS W ON W.id=D.work_id "
+                "JOIN fasting_meaning AS F ON F.id=D.fasting_id "
+                "JOIN fasting_type AS T ON T.id=D.fasting_type_id "
+                "JOIN crowning_meaning AS C ON C.id=D.crowning_id "
+                "WHERE D.g_month=? AND D.g_day=?"
             )
             async with self.db.execute(
                 sql_req, (self._month_conversion(day_date), day_date.day)
@@ -336,39 +252,27 @@ class DaysDBRepo(SQLiteRepo, DaysRepo):
             return ()
 
     async def get_saints(self, day_date: date) -> tuple:
+        j_day_date = gregorian_to_julian(day_date)
         if day_date in self._saints_cache:
             return self._saints_cache[day_date]
         try:
-            sql_req = "SELECT id, name, sign FROM saints WHERE month=? AND day=?"
+            sql_req = "SELECT title, sign FROM ortodox_events WHERE j_month=? AND j_day=?"
             async with self.db.execute(
-                sql_req, (self._month_conversion(day_date), day_date.day)
+                sql_req, (j_day_date.month, j_day_date.day)
             ) as cursor:
                 saints = tuple(tuple(saint) for saint in (await cursor.fetchall()))
                 self._cache(day_date, saints=saints)
                 return saints
         except Exception:
             self._logger.exception(
-                "Some exception while get %s info from saints",
+                "Some exception while get %s info from ortodox_events",
                 day_date
-            )
-            return ()
-
-    async def get_saint(self, saint_id: int) -> tuple:
-        try:
-            sql_req = "SELECT name, sign, month, day FROM saints WHERE id=?"
-            async with self.db.execute(sql_req, (saint_id,)) as cursor:
-                saint = await cursor.fetchone()
-                return tuple(saint)
-        except Exception:
-            self._logger.exception(
-                "Some exception while get saint %s info from saints",
-                saint_id
             )
             return ()
 
     def _month_conversion(self, day_date: date) -> int:
         if day_date.year != self._table_year:
-            if day_date.month == 12 and day_date.day in range(28, 32):
+            if day_date.month == 12:
                 return -1
             else:
                 raise DateDBError("Date from past year")
@@ -391,3 +295,65 @@ class DaysDBRepo(SQLiteRepo, DaysRepo):
             if day_date > keys[0]:
                 cache.pop(keys[0])
         cache[day_date] = data
+
+
+async def update_transitive_events(db: aiosqlite.Connection, year: int) -> None:
+    cursor = await db.execute(
+        "SELECT E.id, R.name, E.rule_params FROM ortodox_events E "
+        "JOIN transition_rules R ON R.id = E.rule_id "
+        "WHERE E.rule_id IS NOT NULL"
+    )
+    rows = await cursor.fetchall()
+    events = [
+        {"id": eid, "rule_name": rname, "params": json.loads(rparams)}
+        for eid, rname, rparams in rows
+    ]
+    updates = update_transitive_dates(year, events)
+    await db.executemany(
+        "UPDATE ortodox_events SET j_month = ?, j_day = ? WHERE id = ?",
+        [(jd.month, jd.day, eid) for eid, jd in updates],
+    )
+    await db.commit()
+
+
+async def get_work_calendar(year: int) -> dict:
+    holydays = {}
+    url = f"https://xmlcalendar.ru/data/ru/{year}/calendar.xml"
+    async with aiohttp.ClientSession() as session, session.get(url) as response:
+        calendar = (await response.read()).decode()
+    root = ET.fromstring(calendar)
+    xmldays = root.find("days")
+    if xmldays is None:
+        raise UpdateError("No days in XML calendar")
+    for day in xmldays:
+        # В XML теги <days>:
+        #     d - дата в формате ММ.ДД.
+        #     t - тип записи: см. work_meaning
+        #     h - ссылкой на идентификатор праздника из <holidays>.
+        #     f - дата с которой был перенесен выходной день в формате ММ.ДД
+        d_attr = day.get("d")
+        t_attr = day.get("t")
+        if d_attr is None or t_attr is None:
+            continue
+        xml_date = d_attr.split(".")
+        holydays[int(xml_date[0]) * 100 + int(xml_date[1])] = int(t_attr)
+    # {month*100+day: int_type}
+    return holydays
+
+
+def fill_days_info(year: int, holydays: dict) -> list[tuple[int, int, int, int, int, int, int, int]]:
+    days_info = []
+    iter_date = date(year=year, month=1, day=1)
+    while iter_date.year == year:
+        if not (work_id := holydays.get(iter_date.month * 100 + iter_date.day)):
+            work_id = 3 if iter_date.isoweekday() < 6 else 1
+        fasting_id = get_fasting(iter_date)
+        fasting_type_id = get_fasting_type(iter_date)
+        crowning_id = get_crowning(iter_date)
+        j_date = gregorian_to_julian(iter_date)
+        days_info.append((
+            work_id, fasting_id, fasting_type_id, crowning_id,
+            j_date.month, j_date.day, iter_date.month, iter_date.day
+        ))
+        iter_date += timedelta(days=1)
+    return days_info

@@ -1,7 +1,8 @@
-from datetime import date, datetime, timedelta
+from datetime import date
 from enum import Enum
 
 import domain.messages as MES
+from domain.calendar import get_creation_year, gregorian_to_julian
 from domain.errors import ZeroInDate
 
 
@@ -15,9 +16,6 @@ class Days(Enum):
 class PlatformType(Enum):
     VK = 0
     TG = 1
-
-
-CREATION_YEAR = 5508
 
 
 Cyril_numbers = {
@@ -163,7 +161,7 @@ def make_mailing_info(user: dict) -> str:
     return text
 
 
-def arab_to_cyril(number: int) -> str:
+def _arab_to_cyril(number: int) -> str:
     """
     Перевести целочисленное значение арабскими цифрами в кириллическую запись
     """
@@ -202,17 +200,6 @@ def arab_to_cyril(number: int) -> str:
     return cyr_number
 
 
-def get_creation_year(date_of: date) -> int:
-    """
-    Вернуть год переданной даты в год от сотворения мира
-    """
-    sept_new_year = datetime(day=13, month=9, year=date_of.year).date()
-    creation = CREATION_YEAR
-    if date_of > sept_new_year:
-        creation += 1
-    return date_of.year + creation
-
-
 def make_morning_post(
         post_date: date,
         holy: str,
@@ -227,10 +214,10 @@ def make_morning_post(
     # Пишем гражданские праздники, дни городов
 
     # Формируем дату по старому стилю и записываем её
-    old_date = post_date - timedelta(days=(post_date.year // 100 - post_date.year // 400 - 2))
-    ciril_day = arab_to_cyril(old_date.day)
+    old_date = gregorian_to_julian(post_date)
+    ciril_day = _arab_to_cyril(old_date.day)
     creation_year = get_creation_year(post_date)
-    ciril_creation_year = arab_to_cyril(creation_year)
+    ciril_creation_year = _arab_to_cyril(creation_year)
     slovo += (
         f"*{ciril_day}* ({old_date.day}) *{Ort_Mesyacy[old_date.month]} {ciril_creation_year}* "
         f"({creation_year}) *года от сотворения мира* по старому стилю.\n"
@@ -246,7 +233,7 @@ def make_morning_post(
     saint_slovo = ""
     icon_slovo = ""
     for saint in saints:
-        _, s_name, s_sign = saint
+        s_name, s_sign = saint
         if s_sign == 0:
             icon_slovo += "\n" + Znaki[s_sign] + " " + s_name
         elif s_sign is None:
@@ -314,10 +301,10 @@ def make_query_answer(
     # Пишем гражданские праздники, дни городов
 
     # Формируем дату по старому стилю и записываем её
-    old_date = query_date - timedelta(days=(query_date.year // 100 - query_date.year // 400 - 2))
-    ciril_day = arab_to_cyril(old_date.day)
+    old_date = gregorian_to_julian(query_date)
+    ciril_day = _arab_to_cyril(old_date.day)
     creation_year = get_creation_year(query_date)
-    ciril_creation_year = arab_to_cyril(creation_year)
+    ciril_creation_year = _arab_to_cyril(creation_year)
     slovo += (
         f"*{ciril_day}* ({old_date.day}) *{Ort_Mesyacy[old_date.month]} {ciril_creation_year}* "
         f"({creation_year}) *года от сотворения мира* по старому стилю"
@@ -339,7 +326,7 @@ def make_query_answer(
     saint_slovo = ""
     icon_slovo = ""
     for saint in saints:
-        _, s_name, s_sign = saint
+        s_name, s_sign = saint
         if s_sign == 0:
             icon_slovo += "\n" + Znaki[s_sign] + " " + s_name
         elif s_sign is None:

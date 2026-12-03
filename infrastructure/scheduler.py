@@ -28,7 +28,7 @@ class SchedulerService:
                     )
                 if now.month == 12 and now.day == 31 and now.date() != self._last_update_date:
                     try:
-                        await self._days.fill_daytable()
+                        await self._days.update_database()
                         self._last_update_date = now.date()
                     except Exception:
                         self._logger.exception("Calendar update failed")

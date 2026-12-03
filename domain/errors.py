@@ -12,3 +12,6 @@ class DateDBError(MesyaceslovError):
 
 class InitError(MesyaceslovError):
     pass
+
+class UpdateError(MesyaceslovError):
+    pass

@@ -2,13 +2,48 @@ from datetime import date, timedelta
 
 from dateutil import easter
 
+CREATION_YEAR = 5508
 
-def get_fasting_detailed(day_date: date, cur_year: int) -> int:
+
+def get_easter(year: int) -> date:
+    return easter.easter(year, easter.EASTER_ORTHODOX)
+
+
+def _calendar_offset(check_date: date) -> int:
+    if check_date > date(1582, 10, 4):
+        return check_date.year // 100 - check_date.year // 400 - 2
+    else:
+        return 0
+
+
+def julian_to_gregorian(j_date: date) -> date:
+    offset = _calendar_offset(j_date)
+    return j_date + timedelta(days=offset)
+
+
+def gregorian_to_julian(g_date: date) -> date:
+    offset = _calendar_offset(g_date)
+    return g_date - timedelta(days=offset)
+
+
+def get_creation_year(date_of: date) -> int:
+    """
+    Вернуть год переданной даты в год от сотворения мира
+    """
+    sept_new_year = date(day=13, month=9, year=date_of.year)
+    creation = CREATION_YEAR
+    if date_of > sept_new_year:
+        creation += 1
+    return date_of.year + creation
+
+
+def get_fasting_detailed(day_date: date) -> int:
     """
     Узнать, выпадает ли день на многодневный или однодневный пост.
     """
     # Получить Пасху
-    f_easter = easter.easter(cur_year, easter.EASTER_ORTHODOX)
+    cur_year = day_date.year
+    f_easter = get_easter(cur_year)
     # Определить пост
     if day_date < date(year=cur_year, month=1, day=2):
         # усиленный Рождественский пост
@@ -82,8 +117,8 @@ def get_fasting_detailed(day_date: date, cur_year: int) -> int:
         return 0
 
 
-def get_fasting(day_date: date, cur_year: int) -> int:
-    fasting = get_fasting_detailed(day_date, cur_year)
+def get_fasting(day_date: date) -> int:
+    fasting = get_fasting_detailed(day_date)
     if fasting in (1, 2, 3, 4):
         # Великий пост
         return 1
@@ -115,12 +150,13 @@ def get_fasting(day_date: date, cur_year: int) -> int:
         return fasting
 
 
-def get_g_holyday(day_date: date, cur_year: int) -> int:
+def get_g_holyday(day_date: date) -> int:
     """
     Узнать, выпадает ли день на Пасху, Великие праздники или Посты
     """
     # Получить Пасху
-    f_easter = easter.easter(cur_year, easter.EASTER_ORTHODOX)
+    cur_year = day_date.year
+    f_easter = get_easter(cur_year)
     if day_date == f_easter:
         # Пасха
         return 1
@@ -180,7 +216,7 @@ def get_g_holyday(day_date: date, cur_year: int) -> int:
         return 0
 
 
-def get_fasting_type(day_date: date, cur_year: int) -> int:
+def get_fasting_type(day_date: date) -> int:
     """
     Степени поста:
         0 - без поста
@@ -191,9 +227,10 @@ def get_fasting_type(day_date: date, cur_year: int) -> int:
         5 - сухоядение
         6 - воздержание
     """
-    fasting = get_fasting_detailed(day_date, cur_year)
-    holyday = get_g_holyday(day_date, cur_year)
-    f_easter = easter.easter(cur_year, easter.EASTER_ORTHODOX)
+    cur_year = day_date.year
+    fasting = get_fasting_detailed(day_date)
+    holyday = get_g_holyday(day_date)
+    f_easter = get_easter(cur_year)
     if fasting == 1:
         if day_date.isoweekday() in (1, 2):
             return 6
@@ -294,7 +331,7 @@ def get_fasting_type(day_date: date, cur_year: int) -> int:
         return 0
 
 
-def get_crowning(day_date: date, cur_year: int) -> int:
+def get_crowning(day_date: date) -> int:
     """
     0 - венчание не совершается
     1 - венчание возможно
@@ -303,10 +340,10 @@ def get_crowning(day_date: date, cur_year: int) -> int:
     if day_date.isoweekday() == 6:
         # На кануне малой пасхи
         return 0
-    fasting = get_fasting(day_date, cur_year)
-    eve_fasting = get_fasting(day_date + timedelta(days=1), cur_year)
-    holyday = get_g_holyday(day_date, cur_year)
-    eve_holyday = get_g_holyday(day_date + timedelta(days=1), cur_year)
+    fasting = get_fasting(day_date)
+    eve_fasting = get_fasting(day_date + timedelta(days=1))
+    holyday = get_g_holyday(day_date)
+    eve_holyday = get_g_holyday(day_date + timedelta(days=1))
     if fasting in range(1, 8):
         # Во время многодневных и строгих однодневных постов
         return 0

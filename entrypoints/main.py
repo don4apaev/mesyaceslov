@@ -13,23 +13,26 @@ import asyncio
 import logging
 import os
 import sys
+from pathlib import Path
 
 from application.answer_query import AnswerQuery
 from application.publish_daily import PublishDailyPost
 from domain.errors import InitError
 from domain.ports import Notifier
+from infrastructure.init_databases import init_mesyaceslov_db, init_users_db
 from infrastructure.scheduler import SchedulerService
 from infrastructure.signs_repo import SignsFileRepo
 from infrastructure.sqlite_repo import DaysDBRepo, UserDBRepo
 from infrastructure.telegram_notifier import TGNotifier
 from infrastructure.vk_notifier import VKNotifier
 
-TG_CHANNEL_NAME = "@nmesyaceslov"
-
-SIGNS_FILES_PATH = "data/signs"
-USERS_DB_NAME = "data/users.db"
-DAYS_DB_NAME = "data/mesyaceslov.db"
-LOG_FILE_NAME = "log"
+PROJECT_ROOT = Path(__file__).parent.parent
+DATA_DIR = PROJECT_ROOT / "data"
+SEED_DIR = DATA_DIR / "seed"
+SIGNS_FILES_PATH = DATA_DIR / "signs"
+USERS_DB_NAME = DATA_DIR / "users.db"
+DAYS_DB_NAME = DATA_DIR / "mesyaceslov.db"
+LOG_FILE_NAME = PROJECT_ROOT / "log"
 
 TG_TOKEN_ENV_NAME = "TG_MS_TOKEN"
 TG_CHANNEL_ENV_NAME = "TG_MS_CHANNEL"
@@ -121,14 +124,16 @@ async def run(scheduler: SchedulerService, notifiers: dict, users: UserDBRepo, d
         await asyncio.gather(*tasks)
 
 
-def main():
+async def main():
     verbose = "-v" in sys.argv
     logger = setup_logger(verbose)
     logger.debug("Start Mesyaceslov bot")
     try:
         env = read_env()
+        await init_users_db(USERS_DB_NAME, SEED_DIR, logger)
+        await init_mesyaceslov_db(DAYS_DB_NAME, SEED_DIR, logger)
         scheduler, notifiers, users, days = build(logger, env)
-        asyncio.run(run(scheduler, notifiers, users, days))
+        await run(scheduler, notifiers, users, days)
     except InitError as e:
         logger.error(f"Init error: {e}")
         sys.exit(1)
@@ -139,4 +144,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    asyncio.run(main())
