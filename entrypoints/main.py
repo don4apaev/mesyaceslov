@@ -61,9 +61,9 @@ def setup_logger(verbose: bool) -> logging.Logger:
 
 def read_env() -> dict:
     # Проверить входщие данные
-    tg_token, vk_bot_token = None, None
-    if (tg_token := os.environ.get(TG_TOKEN_ENV_NAME)) is None and\
-    (vk_bot_token := os.environ.get(VK_BOT_TOKEN_ENV_NAME)) is None:
+    tg_token = os.environ.get(TG_TOKEN_ENV_NAME)
+    vk_bot_token = os.environ.get(VK_BOT_TOKEN_ENV_NAME)
+    if tg_token is None and vk_bot_token is None:
         raise (
             InitError(f'Need "{TG_TOKEN_ENV_NAME}" or "{VK_BOT_TOKEN_ENV_NAME}" variables with bot token')
         )
