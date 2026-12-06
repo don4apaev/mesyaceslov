@@ -164,7 +164,7 @@ class TGNotifier(Notifier):
         )) and user["admin"] == True:
             await self._bot.send_message(message.chat.id,
                     MES.Admin_help.format(
-                    CMD_STAT, CMD_TO_ALL, CMD_TO_CHANNEL
+                    "/"+CMD_STAT, CMD_TO_ALL, CMD_TO_CHANNEL
                 ) + '\n\n' + MES.Post_help.format(
                     CMD_CHANNEL, CMD_CHANNEL_TIMEZONE, 
                     CMD_CHANNEL_TODAY, CMD_CHANNEL_TOMORROW

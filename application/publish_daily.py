@@ -38,10 +38,10 @@ class PublishDailyPost:
             channel = await self._users.get_channel_info(platform)
             if channel and cur_hour_utc == channel["today"]:
                 await self._make_morning(channel, True)
-                await asyncio.gather(notifier.post_to_channel(channel.get(["text"], "")))
+                await asyncio.gather(notifier.post_to_channel(channel.get("text", "")))
             if channel and cur_hour_utc == channel["tomorrow"]:
                 await self._make_evening(channel, True)
-                await asyncio.gather(notifier.post_to_channel(channel.get(["text"], "")))
+                await asyncio.gather(notifier.post_to_channel(channel.get("text", "")))
     
     async def _fill_texts(self, users: tuple[dict], make_func) -> None:
         # Группируем пользователей по часовым поясам

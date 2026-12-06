@@ -26,11 +26,8 @@ CMD_START = ("Начать", "Start")
 CMD_HELP = "Помощь"
 CMD_MENU = (
     CMD_HELP,
-    "помощь",
     "Meню",
-    "меню",
     "Help",
-    "help",
     "\N{CIRCLED INFORMATION SOURCE}",
 )
 CMD_STAT = ("стат", "stat")
@@ -77,10 +74,10 @@ class VKNotifier(Notifier):
         self._user_inreract: dict[int, dict] = {}
 
         self._bot.on.message(
-            func=lambda m: m.text.endswith(CMD_START) or m.text.startswith(CMD_START)
+            func=lambda m: m.text.capitalize().endswith(CMD_START) or m.text.capitalize().startswith(CMD_START)
         ) (self._welcome_send)
         self._bot.on.message(
-            func=lambda m: m.text.endswith(CMD_MENU) or m.text.startswith(CMD_MENU)
+            func=lambda m: m.text.capitalize().endswith(CMD_MENU) or m.text.capitalize().startswith(CMD_MENU)
         ) (self._help_send)
         self._bot.on.private_message(text=CMD_STAT) (self._stat_send)
         self._bot.on.private_message(func=lambda m: m.text.startswith(CMD_TO_ALL)) (self._send_from_admin_to_all)
@@ -88,7 +85,7 @@ class VKNotifier(Notifier):
         self._bot.on.private_message(func=lambda m: m.text.startswith(CMD_TO_WALL)) (self._post_from_admin_to_wall)
         self._bot.on.message(
             func=lambda m: m.text.endswith((CMD_TODAY, CMD_TOMORROW, CMD_YESTERDAY))
-            or m.text.startswith(
+            or m.text.capitalize().startswith(
                 (
                     "\N{CALENDAR}",
                     CMD_TODAY,
