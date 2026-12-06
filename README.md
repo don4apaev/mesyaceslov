@@ -7,10 +7,22 @@
 
 ## Установка
 
-Приложение предполагает исполнение в виртуальной среде pipenv:
+Приложение предполагает исполнение в виртуальной среде uv:
 
 ```console
-pipenv install
+# apt install git
+# apt install pipx
+# adduser --system --group --disabled-password mesyaceslov
+# mkdir -p /opt/mesyaceslov/.local/
+# chown -R mesyaceslov:mesyaceslov /opt/mesyaceslov/
+# -u mesyaceslov -s
+
+$ cd /opt/mesyaceslov
+$ git clone https://github.com/don4apaev/mesyaceslov.git .
+$ env PIPX_HOME=/opt/mesyaceslov/.local/ PIPX_BIN_DIR=/opt/mesyaceslov/.local/bin pipx install uv
+$ mkdir -p .cache/uv
+$ env UV_CACHE_DIR=.cache/uv/ .local/bin/uv sync
+$ env TG_MS_TOKEN="1:some_token" TG_MS_CHANNEL="@channel_name" VK_BOT_MS_TOKEN="some_token_2" VK_API_MS_TOKEN="some_token_3" VK_MS_GROUP_ID=-1 UV_CACHE_DIR=.cache/ .local/bin/uv run python -m entrypoints.main
 ```
 
 ## Запуск

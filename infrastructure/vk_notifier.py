@@ -1,6 +1,7 @@
 #TODO
 #Учесть, что может быть 2 рассылки пользователям и создать общую очередь limit_count
 
+import re
 from asyncio import sleep
 from logging import Logger
 
@@ -21,6 +22,7 @@ from domain.models import (
 )
 from domain.ports import Notifier, UserRepo
 from infrastructure.decorators import except_log
+from infrastructure.feedback_cooldown import FeedbackCooldown
 
 CMD_START = ("Начать", "Start")
 CMD_HELP = "Помощь"
@@ -72,6 +74,7 @@ class VKNotifier(Notifier):
         self._answer_query = answer_query
         self._logger = logger  
         self._user_inreract: dict[int, dict] = {}
+        self._feedback_cooldown = FeedbackCooldown(60)
 
         self._bot.on.message(
             func=lambda m: m.text.capitalize().endswith(CMD_START) or m.text.capitalize().startswith(CMD_START)
@@ -84,7 +87,7 @@ class VKNotifier(Notifier):
         self._bot.on.private_message(func=lambda m: m.text.startswith(CMD_WALL)) (self._wall_edit)
         self._bot.on.private_message(func=lambda m: m.text.startswith(CMD_TO_WALL)) (self._post_from_admin_to_wall)
         self._bot.on.message(
-            func=lambda m: m.text.endswith((CMD_TODAY, CMD_TOMORROW, CMD_YESTERDAY))
+            func=lambda m: m.text.capitalize().endswith((CMD_TODAY, CMD_TOMORROW, CMD_YESTERDAY))
             or m.text.capitalize().startswith(
                 (
                     "\N{CALENDAR}",
@@ -404,30 +407,31 @@ class VKNotifier(Notifier):
         if (user := await self._users.get_user_info(
             message.peer_id, VKNotifier.platform
         )) and user["admin"] == True:
-            text_to_wall = message.text.removeprefix(CMD_TO_WALL)
-            try:
-                await self._api.wall.post(
-                    message=text_to_wall,
-                    from_group=1,
-                    owner_id=self._group_id
-                )
-            except (VKAPIError, aiohttpErrors) as e:
-                text = MES.Post_error.format(e)
-                self._logger.info(f'VK wall posting error: {e}')
-            else:
-                text = MES.Post_success
-                self._logger.debug(text)
+            # text_to_wall = message.text.removeprefix(CMD_TO_WALL)
+            # try:
+            #     await self._bot.api.wall.post(
+            #         message=text_to_wall,
+            #         from_group=1,
+            #         owner_id=self._group_id
+            #     )
+            # except (VKAPIError, aiohttpErrors) as e:
+            #     text = MES.Post_error.format(e)
+            #     self._logger.info(f'VK wall posting error: {e}')
+            # else:
+            #     text = MES.Post_success
+            #     self._logger.debug(text)
+            text = "Пост на стену временно не работает"
         await message.reply(text)
 
     @except_log
     async def _slovo_reply_commands(self, message):
         """
-        Обработка команд /today, /tomorrow, /yesterday - показать кнопки
+        Обработка команд Вчера, Сегодня, Завтра - показать кнопки
         """
         text = MES.Day_quest
-    #     if message.text.find(CMD_YESTERDAY) >= 0:
+    #     if message.text.capitalize().find(CMD_YESTERDAY) >= 0:
     #         cmd = CMD_YESTERDAY
-    #     elif message.text.find(CMD_TOMORROW) >= 0:
+    #     elif message.text.capitalize().find(CMD_TOMORROW) >= 0:
     #         cmd = CMD_TOMORROW
     #     else:
     #         cmd = CMD_TODAY
@@ -467,9 +471,9 @@ class VKNotifier(Notifier):
     #     else:
     #         text_func = self._ms_producer.make_holy
 
-        if message.text.find(CMD_YESTERDAY) >= 0:
+        if message.text.capitalize().find(CMD_YESTERDAY) >= 0:
             day = Days.YESTERDAY
-        elif message.text.find(CMD_TOMORROW) >= 0:
+        elif message.text.capitalize().find(CMD_TOMORROW) >= 0:
             day = Days.TOMMOROW
         else:
             day = Days.TODAY
@@ -709,99 +713,169 @@ class VKNotifier(Notifier):
             if type(self._user_inreract.get(user_id)) is dict:
                 # Проверка на команду /timezone - записать часовой пояс
                 if self._user_inreract[user_id]["type"] in (1, 2):
-                    # Распознать число со знаком и проврить вхождение в интервал
-                    tz_num = parse_tz(message.text)
-                    if tz_num is not None:
-                        # Убрать кнопку отмены и очистить хранилище
-                        if message.peer_id < 2000000000:
-                            prev_m = (
-                                await self._bot.api.request(
-                                    "messages.getByConversationMessageId",
-                                    {
-                                        "peer_id": user_id,
-                                        "conversation_message_ids": self._user_inreract[
-                                            user_id
-                                        ]["msg"],
-                                    },
-                                )
-                            )["response"]["items"][0]
-                            await self._bot.api.messages.edit(
-                                peer_id=user_id,
-                                message=prev_m["text"],
-                                message_id=prev_m["id"],
-                                keyboard=None,
-                            )
-                        inter_type = self._user_inreract[user_id]["type"]
-                        self._user_inreract.pop(user_id)
-                        # Привести ЧП к UTC из МСК и записать результаты в БД
-                        timezone = tz_num + 3
-                        res = await self._users.set_user_timezone(
-                            user_id, VKNotifier.platform, timezone
-                        )
-                        user = await self._users.get_user_info(
-                            user_id, VKNotifier.platform
-                        )
-                        if user is None:
-                            await self._bot.send_message(user_id, MES.Error)
-                        text = MES.TZ_finish
-                        text += make_timezone_info(user)
-                        await message.answer(text)
-                        # При старте спросить про рассылку
-                        if res and inter_type == 2:
-                            text, keyboard = await self._make_mailing_choice(user_id)
-                            text = MES.Secon_quest.format(
-                                "\N{ENVELOPE}" + CMD_MAILING, text
-                            )
-                            await message.answer(text, keyboard=keyboard)
-                    else:
-                        text = MES.TZ_warning
-                        await message.answer(text)
+                    await self._timezone_parse(message, user_id)
                 # Проверка на команду /mailing - записать время рассылки
                 elif self._user_inreract[user_id]["type"] in (3, 4):
-                    time = parse_mailing_time(message.text)
-                    if time is not None:
-                        if message.peer_id < 2000000000:
-                            prev_m = (
-                                await self._bot.api.request(
-                                    "messages.getByConversationMessageId",
-                                    {
-                                        "peer_id": user_id,
-                                        "conversation_message_ids": self._user_inreract[
-                                            user_id
-                                        ]["msg"],
-                                    },
-                                )
-                            )["response"]["items"][0]
-                            await self._bot.api.messages.edit(
-                                peer_id=user_id,
-                                message=prev_m["text"],
-                                message_id=prev_m["id"],
-                                keyboard=None,
-                            )
-                        if self._user_inreract[user_id]["type"] == 3:
-                            edit_func = self._users.set_user_today_time
-                        else:
-                            edit_func = self._users.set_user_tomorrow_time
-                        self._user_inreract.pop(user_id)
-                        # Привести Время к UTC из ЧП пользователя
-                        user = await self._users.get_user_info(
-                            user_id, VKNotifier.platform
-                        )
-                        if user is None:
-                            await self._bot.send_message(user_id, MES.Error)
-                        time = (time - user["timezone"]) % 24
-                        # Записать результаты в БД
-                        await edit_func(user_id, VKNotifier.platform, time)
-                        text, keyboard = await self._make_mailing_choice(user_id)
-                        text += MES.Mailin_second_quest
-                        await message.answer(text, keyboard=keyboard)
-                    else:
-                        text = MES.Mailing_time_warning
-                        await message.answer(text)
+                    await self._mailing_parse(message, user_id)
+                return
+            # Ответ админа или обратная связь
+            admins = await self._users.get_admins(VKNotifier.platform)
+            if message.reply_message is not None and user_id in admins:
+                await self._handle_admin_reply(message, user_id)
+                return
+            # Обратная связь (любое текстовое сообщение)
+            if admins and message.text:
+                await self._handle_feedback(message, user_id, admins)
+                return
             # Все остальные случаи в личных чатах (не группах)
             elif user_id < 2000000000:
                 text = MES.Unknown
                 await message.reply(text)
+
+    async def _timezone_parse(self, message, user_id):
+        # Распознать число со знаком и проврить вхождение в интервал
+        tz_num = parse_tz(message.text)
+        if tz_num is not None:
+            # Убрать кнопку отмены и очистить хранилище
+            if message.peer_id < 2000000000:
+                prev_m = (
+                    await self._bot.api.request(
+                        "messages.getByConversationMessageId",
+                        {
+                            "peer_id": user_id,
+                            "conversation_message_ids": self._user_inreract[
+                                user_id
+                            ]["msg"],
+                        },
+                    )
+                )["response"]["items"][0]
+                await self._bot.api.messages.edit(
+                    peer_id=user_id,
+                    message=prev_m["text"],
+                    message_id=prev_m["id"],
+                    keyboard=None,
+                )
+            inter_type = self._user_inreract[user_id]["type"]
+            self._user_inreract.pop(user_id)
+            # Привести ЧП к UTC из МСК и записать результаты в БД
+            timezone = tz_num + 3
+            res = await self._users.set_user_timezone(
+                user_id, VKNotifier.platform, timezone
+            )
+            user = await self._users.get_user_info(
+                user_id, VKNotifier.platform
+            )
+            if user is None:
+                await self._bot.send_message(user_id, MES.Error)
+            text = MES.TZ_finish
+            text += make_timezone_info(user)
+            await message.answer(text)
+            # При старте спросить про рассылку
+            if res and inter_type == 2:
+                text, keyboard = await self._make_mailing_choice(user_id)
+                text = MES.Secon_quest.format(
+                    "\N{ENVELOPE}" + CMD_MAILING, text
+                )
+                await message.answer(text, keyboard=keyboard)
+        else:
+            text = MES.TZ_warning
+            await message.answer(text)
+
+    async def _mailing_parse(self, message, user_id):
+        time = parse_mailing_time(message.text)
+        if time is not None:
+            if message.peer_id < 2000000000:
+                prev_m = (
+                    await self._bot.api.request(
+                        "messages.getByConversationMessageId",
+                        {
+                            "peer_id": user_id,
+                            "conversation_message_ids": self._user_inreract[
+                                user_id
+                            ]["msg"],
+                        },
+                    )
+                )["response"]["items"][0]
+                await self._bot.api.messages.edit(
+                    peer_id=user_id,
+                    message=prev_m["text"],
+                    message_id=prev_m["id"],
+                    keyboard=None,
+                )
+            if self._user_inreract[user_id]["type"] == 3:
+                edit_func = self._users.set_user_today_time
+            else:
+                edit_func = self._users.set_user_tomorrow_time
+            self._user_inreract.pop(user_id)
+            # Привести Время к UTC из ЧП пользователя
+            user = await self._users.get_user_info(
+                user_id, VKNotifier.platform
+            )
+            if user is None:
+                await self._bot.send_message(user_id, MES.Error)
+            time = (time - user["timezone"]) % 24
+            # Записать результаты в БД
+            await edit_func(user_id, VKNotifier.platform, time)
+            text, keyboard = await self._make_mailing_choice(user_id)
+            text += MES.Mailin_second_quest
+            await message.answer(text, keyboard=keyboard)
+        else:
+            text = MES.Mailing_time_warning
+            await message.answer(text)
+
+    async def _handle_admin_reply(self, message, user_id):
+        """
+        Если админ отвечает на пересланное — отправить пользователю
+        """
+        replied = message.reply_message
+        if replied is None or replied.text is None or\
+        not replied.text.startswith(MES.FEEDBACK_MARKER):
+            await message.reply(MES.Feedback_answer_unknown)
+            return
+        if (m := re.search(r"chat_id:\s*https://vk\.com/id(-?\d+)", replied.text)) is None:
+            await message.reply(MES.Feedback_answer_unknown)
+            return
+        target_chat = int(m.group(1))
+        try:
+            await self._bot.api.messages.send(
+                peer_id=target_chat,
+                message=f"Ответ администратора:\n{message.text}",
+                random_id=0
+            )
+        except (VKAPIError, aiohttpErrors) as e:
+            self._logger.info(f"Admin reply error to {target_chat}: {e}")
+            await message.reply(MES.Feedback_answer_fail)
+        else:
+            await message.reply(MES.Feedback_answer_ok)
+
+    async def _handle_feedback(self, message, user_id, admins):
+        """
+        Переслать сообщение пользователя/группы всем админам.
+        """
+        ok, remaining = self._feedback_cooldown.check_and_update(user_id)
+        if not ok:
+            await message.reply(MES.Feedback_cooldown.format(remaining))
+            return
+
+        sent = 0
+        for admin_id in admins:
+            try:
+                await self._bot.api.messages.send(
+                    peer_ids = admin_id,
+                    message = MES.Feedback_to_admin.format(f"https://vk.com/id{user_id}", 
+                                        '👥 из группы' if user_id > 2000000000 else '📩 из лички') \
+                            + f":\n\n{message.text}",
+                    random_id=0
+                )
+            except (VKAPIError, aiohttpErrors) as e:
+                self._logger.info(f"Feedback forward error to {admin_id}: {e}")
+                continue
+            sent += 1
+
+        if sent:
+            await message.reply(MES.Feedback_ok)
+        else:
+            await message.reply(MES.Feedback_fail)
 
     def poll(self):
         """
@@ -844,12 +918,12 @@ class VKNotifier(Notifier):
         """
         Опубликовать запись на стене
         """
-        if len(text):
+        if False:#len(text):
             # Получаем Слово на день и публикуем
             text = self._strip_text(text)
-            await self._api.wall.post(
+            await self._bot.api.wall.post(
                             message=text,
-                            from_group=True,
+                            from_group=1,
                             owner_id=self._group_id
                         )
             self._logger.debug('VK wall post OK')

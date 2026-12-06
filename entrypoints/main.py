@@ -74,14 +74,15 @@ def read_env() -> dict:
     if vk_bot_token and (vk_api_token := os.environ.get(VK_API_TOKEN_ENV_NAME)) is None:
         raise (InitError(f'Need "{VK_API_TOKEN_ENV_NAME}" variable with VK API token'))
     vk_group_id = None
-    if vk_bot_token and (vk_group_id := os.environ.get(VK_GROUP_ID_ENV_NAME)) is None:
-        raise (InitError(f'Need "{VK_GROUP_ID_ENV_NAME}" variable with VK Gropu ID'))
+    if vk_bot_token and ((vk_group_id := os.environ.get(VK_GROUP_ID_ENV_NAME)) is None \
+                         or not vk_group_id.isdigit()):
+        raise (InitError(f'Need integer "{VK_GROUP_ID_ENV_NAME}" variable with VK Gropu ID'))
 
     return {"tg_token": tg_token,
             "tg_channel_name": tg_chan_name,
             "vk_bot_token": vk_bot_token,
             "vk_api_token": vk_api_token,
-            "vk_group_id": vk_group_id}
+            "vk_group_id": int(vk_group_id) * -1}
 
 
 def build(logger: logging.Logger, env: dict) -> tuple[SchedulerService, dict, UserDBRepo, DaysDBRepo]:

@@ -52,8 +52,6 @@ BTN_ML_TIME_SET = f"{CMD_MAILING}_time_"
 BTN_ON = "on_"
 BTN_OFF = "off_"
 
-FEEDBACK_MARKER = "🆔 chat_id:"
-
 class TGNotifier(Notifier):
     platform = PlatformType.TG.value
 
@@ -747,10 +745,13 @@ class TGNotifier(Notifier):
         Если админ отвечает на пересланное — отправить пользователю
         """
         replied = message.reply_to_message
-        m = re.search(r"chat_id:\s*(-?\d+)", replied.text)
         if replied is None or replied.text is None or\
-        not replied.text.startswith(FEEDBACK_MARKER) or m is None:
-            await self._bot.reply_to(message, "Я попал в функцию отвут пользователю, но не нашёл, кому ответить.")
+        not replied.text.startswith(MES.FEEDBACK_MARKER):
+            await self._bot.reply_to(message, MES.Feedback_answer_unknown)
+            return
+        if (m := re.search(r"chat_id:\s*(-?\d+)", replied.text)) is None:
+            await self._bot.reply_to(message, MES.Feedback_answer_unknown)
+            return
         target_chat = int(m.group(1))
         try:
             await self._bot.send_message(target_chat, f"Ответ администратора:\n{message.text}")
@@ -758,7 +759,7 @@ class TGNotifier(Notifier):
             self._logger.info(f"Admin reply error to {target_chat}: {e}")
             await self._bot.reply_to(message, "Какая-то ошибка во время ответа")
         else:
-            await self._bot.reply_to(message, "Ответ отправлен.")
+            await self._bot.reply_to(message, MES.Feddback_answer_ok)
 
     async def _handle_feedback(self, message, user_id, admins):
         """
@@ -766,7 +767,7 @@ class TGNotifier(Notifier):
         """
         ok, remaining = self._feedback_cooldown.check_and_update(user_id)
         if not ok:
-            await self._bot.reply_to(message,f"Подожди {remaining} сек. перед следующим сообщением.")
+            await self._bot.reply_to(message, MES.Feedback_cooldown.format(remaining))
             return
 
         sent = 0
@@ -778,9 +779,7 @@ class TGNotifier(Notifier):
                     message_id=message.message_id,
                 )
                 await self._bot.send_message(
-                    admin_id,
-                    f"{FEEDBACK_MARKER} {user_id}\n"
-                    f"{'👥 из группы' if user_id < 0 else '📩 из лички'}",
+                    admin_id, MES.Feedback_to_admin.format(user_id,'👥 из группы' if user_id < 0 else '📩 из лички')
                 )
             except (ApiTelegramException, aiohttpErrors) as e:
                 self._logger.info(f"Feedback forward error to {admin_id}: {e}")
@@ -788,9 +787,9 @@ class TGNotifier(Notifier):
             sent += 1
 
         if sent:
-            await self._bot.reply_to(message, "Передал администраторам.")
+            await self._bot.reply_to(message, MES.Feedback_ok)
         else:
-            await self._bot.reply_to(message, "Не могу связаться с администраторами:( Попробуй позже...)")
+            await self._bot.reply_to(message, MES.Feedback_fail)
 
     def poll(self):
         """
