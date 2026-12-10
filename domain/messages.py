@@ -122,7 +122,7 @@ Wall_Error = "Канал или группа для публикации не н
 Error = "Друг, у меня какие-то проблемы... Обратись к администратору."
 
 FEEDBACK_MARKER = "🆔"
-Feedback_to_admin = FEEDBACK_MARKER+" chat_id: {}\n{}"
+Feedback_to_admin = FEEDBACK_MARKER+" от пользователя ID: {}"
 Feedback_ok = "Передал администраторам."
 Feedback_fail = "Не могу связаться с администраторами:( Попробуй позже...)"
 Feedback_cooldown = "Подожди {} сек. перед следующим сообщением."

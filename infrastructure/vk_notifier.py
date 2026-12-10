@@ -718,17 +718,18 @@ class VKNotifier(Notifier):
                 elif self._user_inreract[user_id]["type"] in (3, 4):
                     await self._mailing_parse(message, user_id)
                 return
-            # Ответ админа или обратная связь
-            admins = await self._users.get_admins(VKNotifier.platform)
-            if message.reply_message is not None and user_id in admins:
-                await self._handle_admin_reply(message, user_id)
-                return
-            # Обратная связь (любое текстовое сообщение)
-            if admins and message.text:
-                await self._handle_feedback(message, user_id, admins)
-                return
-            # Все остальные случаи в личных чатах (не группах)
+            # В личных чатах (не группах)
             elif user_id < 2000000000:
+                # Ответ админа или обратная связь
+                admins = await self._users.get_admins(VKNotifier.platform)
+                if message.reply_message is not None and user_id in admins:
+                    await self._handle_admin_reply(message, user_id)
+                    return
+                # Обратная связь (любое текстовое сообщение)
+                if admins and message.text:
+                    await self._handle_feedback(message, user_id, admins)
+                    return
+                # Все остальные случаи
                 text = MES.Unknown
                 await message.reply(text)
 
@@ -862,8 +863,7 @@ class VKNotifier(Notifier):
             try:
                 await self._bot.api.messages.send(
                     peer_ids = admin_id,
-                    message = MES.Feedback_to_admin.format(f"https://vk.com/id{user_id}", 
-                                        '👥 из группы' if user_id > 2000000000 else '📩 из лички') \
+                    message = MES.Feedback_to_admin.format(f"https://vk.com/id{user_id}") \
                             + f":\n\n{message.text}",
                     random_id=0
                 )

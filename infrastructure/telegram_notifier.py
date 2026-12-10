@@ -663,17 +663,18 @@ class TGNotifier(Notifier):
             elif self._user_inreract[user_id]["type"] in (3, 4):
                 await self._mailing_parse(message, user_id)
             return
-        # Ответ админа или обратная связь
-        admins = await self._users.get_admins(TGNotifier.platform)
-        if message.reply_to_message is not None and user_id in admins:
-            await self._handle_admin_reply(message, user_id)
-            return
-        # Обратная связь (любое текстовое сообщение)
-        if admins and message.text:
-            await self._handle_feedback(message, user_id, admins)
-            return
-        # Все остальные случаи в личных чатах
+        # В личных чатах
         if user_id > 0:
+            # Ответ админа или обратная связь
+            admins = await self._users.get_admins(TGNotifier.platform)
+            if message.reply_to_message is not None and user_id in admins:
+                await self._handle_admin_reply(message, user_id)
+                return
+            # Обратная связь (любое текстовое сообщение)
+            if admins and message.text:
+                await self._handle_feedback(message, user_id, admins)
+                return
+            # Все остальные случаи
             text = MES.Unknown
             await self._bot.reply_to(message, text)
 
@@ -779,7 +780,7 @@ class TGNotifier(Notifier):
                     message_id=message.message_id,
                 )
                 await self._bot.send_message(
-                    admin_id, MES.Feedback_to_admin.format(user_id,'👥 из группы' if user_id < 0 else '📩 из лички')
+                    admin_id, MES.Feedback_to_admin.format(user_id)
                 )
             except (ApiTelegramException, aiohttpErrors) as e:
                 self._logger.info(f"Feedback forward error to {admin_id}: {e}")
