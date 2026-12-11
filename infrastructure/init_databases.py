@@ -26,17 +26,32 @@ MS_DAYS_JSON = "days.json"
 USERS_SEED_FILE = "users_data_base.sql"
 
 
-async def init_users_db(db_path: Path, seed_dir: Path, logger: Logger) -> None:
+async def init_users_db(db_path: Path, seed_dir: Path, logger: Logger, channels_list: list[int] | None=None) -> None:
     async with aiosqlite.connect(db_path) as db:
         cursor = await db.execute(
             "SELECT name FROM sqlite_master WHERE type='table' AND name='users'"
         )
-        if await cursor.fetchone() is not None:
-            return
-        logger.info("Don't find Users DB at %s creating it.", db_path)
-        sql = (seed_dir / USERS_SEED_FILE).read_text(encoding="utf-8")
-        await db.executescript(sql)
-        await db.commit()
+        if await cursor.fetchone() is None:
+            logger.info("Don't find Users DB at %s creating it.", db_path)
+            sql = (seed_dir / USERS_SEED_FILE).read_text(encoding="utf-8")
+            await db.executescript(sql)
+            await db.commit()
+        if channels_list:
+            sql_channels_values: list[tuple[int, int, bool, None, int, None, None]] = []
+            sql_req = "SELECT type FROM users WHERE id=0"
+            cursor = await db.execute(sql_req)
+            channels_type = await cursor.fetchall()
+            channels_type = [c[0] for c in channels_type]
+            for channel_platform in channels_list:
+                if channel_platform in channels_type:
+                    continue
+                sql_channels_values.append((0, channel_platform, False, None, 3, None, None))
+            sql_req = (
+                            "INSERT INTO users (id, type, admin, mailing, timezone, today, tomorrow) "
+                            "VALUES (?, ?, ?, ?, ?, ?, ?)"
+                        )
+            await db.executemany(sql_req, sql_channels_values)
+            await db.commit()
 
 
 async def init_mesyaceslov_db(db_path: Path, seed_dir: Path, logger: Logger) -> None:

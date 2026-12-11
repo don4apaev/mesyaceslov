@@ -67,25 +67,28 @@ def read_env() -> dict:
         raise (
             InitError(f'Need "{TG_TOKEN_ENV_NAME}" or "{VK_BOT_TOKEN_ENV_NAME}" variables with bot token')
         )
-    tg_chan_name = None
-    if tg_token and (tg_chan_name := os.environ.get(TG_CHANNEL_ENV_NAME)) is None:
-        raise (InitError(f'Need "{TG_CHANNEL_ENV_NAME}" variable with Tg channel name'))
-    vk_api_token = None
-    if vk_bot_token and (vk_api_token := os.environ.get(VK_API_TOKEN_ENV_NAME)) is None:
-        raise (InitError(f'Need "{VK_API_TOKEN_ENV_NAME}" variable with VK API token'))
-    vk_group_id = None
-    if vk_bot_token and ((vk_group_id := os.environ.get(VK_GROUP_ID_ENV_NAME)) is None \
-                         or not vk_group_id.isdigit()):
-        raise (InitError(f'Need integer "{VK_GROUP_ID_ENV_NAME}" variable with VK Gropu ID'))
+    tg_chan_name = os.environ.get(TG_CHANNEL_ENV_NAME) if tg_token else None
+    vk_group_id = os.environ.get(VK_GROUP_ID_ENV_NAME)if vk_bot_token else None
+    vk_api_token = os.environ.get(VK_API_TOKEN_ENV_NAME)if vk_group_id else None
+    if vk_bot_token and vk_group_id and vk_api_token is None:
+        raise (InitError(f'Need "{VK_API_TOKEN_ENV_NAME}" variable with VK API token for wall posts'))
+    
 
     return {"tg_token": tg_token,
             "tg_channel_name": tg_chan_name,
             "vk_bot_token": vk_bot_token,
             "vk_api_token": vk_api_token,
-            "vk_group_id": int(vk_group_id) * -1}
+            "vk_group_id": int(vk_group_id) * -1} if vk_group_id else None
 
 
-def build(logger: logging.Logger, env: dict) -> tuple[SchedulerService, dict, UserDBRepo, DaysDBRepo]:
+async def build(logger: logging.Logger, env: dict) -> tuple[SchedulerService, dict, UserDBRepo, DaysDBRepo]:
+    channels_list = []
+    if env["tg_channel_name"] is not None: channels_list.append(TGNotifier.platform)
+    if env["vk_group_id"] is not None: channels_list.append(VKNotifier.platform)
+
+    await init_users_db(USERS_DB_NAME, SEED_DIR, logger, channels_list)
+    await init_mesyaceslov_db(DAYS_DB_NAME, SEED_DIR, logger)
+
     users = UserDBRepo(USERS_DB_NAME, logger)
     days = DaysDBRepo(DAYS_DB_NAME, logger)
     signs = SignsFileRepo(SIGNS_FILES_PATH, logger)
@@ -129,9 +132,7 @@ async def main():
     logger.debug("Start Mesyaceslov bot")
     try:
         env = read_env()
-        await init_users_db(USERS_DB_NAME, SEED_DIR, logger)
-        await init_mesyaceslov_db(DAYS_DB_NAME, SEED_DIR, logger)
-        scheduler, notifiers, users, days = build(logger, env)
+        scheduler, notifiers, users, days = await build(logger, env)
         await run(scheduler, notifiers, users, days)
     except InitError as e:
         logger.error(f"Init error: {e}")
