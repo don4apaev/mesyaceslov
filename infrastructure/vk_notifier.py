@@ -77,27 +77,21 @@ class VKNotifier(Notifier):
         self._feedback_cooldown = FeedbackCooldown(60)
 
         self._bot.on.message(
-            func=lambda m: m.text.capitalize().endswith(CMD_START) or m.text.capitalize().startswith(CMD_START)
+            func=lambda m: re.search("|".join(re.escape(w) for w in CMD_START), m.text, re.IGNORECASE) is not None
         ) (self._welcome_send)
         self._bot.on.message(
-            func=lambda m: m.text.capitalize().endswith(CMD_MENU) or m.text.capitalize().startswith(CMD_MENU)
+            func=lambda m: re.search("|".join(re.escape(w) for w in CMD_MENU), m.text, re.IGNORECASE) is not None
         ) (self._help_send)
         self._bot.on.private_message(text=CMD_STAT) (self._stat_send)
         self._bot.on.private_message(func=lambda m: m.text.startswith(CMD_TO_ALL)) (self._send_from_admin_to_all)
         self._bot.on.private_message(func=lambda m: m.text.startswith(CMD_WALL)) (self._wall_edit)
         self._bot.on.private_message(func=lambda m: m.text.startswith(CMD_TO_WALL)) (self._post_from_admin_to_wall)
         self._bot.on.message(
-            func=lambda m: m.text.capitalize().endswith((CMD_TODAY, CMD_TOMORROW, CMD_YESTERDAY))
-            or m.text.capitalize().startswith(
-                (
-                    "\N{CALENDAR}",
-                    CMD_TODAY,
-                    "\N{CRYSTAL BALL}",
-                    CMD_TOMORROW,
-                    "\N{HOURGLASS}",
-                    CMD_YESTERDAY,
-                )
-            )
+            func=lambda m: re.search(
+                    "|".join(re.escape(w) for w in (
+                        CMD_TODAY, CMD_TOMORROW, CMD_YESTERDAY, "\N{CALENDAR}", "\N{CRYSTAL BALL}", "\N{HOURGLASS}",)),
+                    m.text, re.IGNORECASE
+                ) is not None
         ) (self._slovo_reply_commands)
         self._bot.on.message(
             func=lambda m: m.text.endswith(CMD_TIMEZONE)
@@ -429,9 +423,9 @@ class VKNotifier(Notifier):
         Обработка команд Вчера, Сегодня, Завтра - показать кнопки
         """
         text = MES.Day_quest
-    #     if message.text.capitalize().find(CMD_YESTERDAY) >= 0:
+    #     if re.search(CMD_YESTERDAY, message.text, re.IGNORECASE) is not None:
     #         cmd = CMD_YESTERDAY
-    #     elif message.text.capitalize().find(CMD_TOMORROW) >= 0:
+    #     elif re.search(CMD_TOMORROW, message.text, re.IGNORECASE) is not None:
     #         cmd = CMD_TOMORROW
     #     else:
     #         cmd = CMD_TODAY
@@ -470,10 +464,9 @@ class VKNotifier(Notifier):
     #         text_func = self._ms_producer.make_sign
     #     else:
     #         text_func = self._ms_producer.make_holy
-
-        if message.text.capitalize().find(CMD_YESTERDAY) >= 0:
+        if re.search(CMD_YESTERDAY, message.text, re.IGNORECASE) is not None:
             day = Days.YESTERDAY
-        elif message.text.capitalize().find(CMD_TOMORROW) >= 0:
+        elif re.search(CMD_TOMORROW, message.text, re.IGNORECASE) is not None:
             day = Days.TOMMOROW
         else:
             day = Days.TODAY
