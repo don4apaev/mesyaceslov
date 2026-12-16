@@ -78,7 +78,7 @@ def read_env() -> dict:
             "tg_channel_name": tg_chan_name,
             "vk_bot_token": vk_bot_token,
             "vk_api_token": vk_api_token,
-            "vk_group_id": int(vk_group_id) * -1} if vk_group_id else None
+            "vk_group_id": (int(vk_group_id) * -1 if vk_group_id else None)}
 
 
 async def build(logger: logging.Logger, env: dict) -> tuple[SchedulerService, dict, UserDBRepo, DaysDBRepo]:
