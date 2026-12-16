@@ -19,6 +19,8 @@ MS_SEED_FILES = (
     "ort_great_events.sql",
     "ort_trans_events.sql",
     "ort_stat_events.sql",
+    "civil_trans_events.sql",
+    "civil_stat_events.sql",
 )
 
 MS_DAYS_JSON = "days.json"

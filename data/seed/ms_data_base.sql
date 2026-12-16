@@ -33,6 +33,11 @@ CREATE TABLE crowning_meaning (
     name TEXT NOT NULL UNIQUE
 );
 
+CREATE TABLE civil_type_meaning (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE
+);
+
 -- ============================================================
 -- 3. Правила перехода (для переходящих праздников)
 -- ============================================================
@@ -94,7 +99,32 @@ CREATE INDEX idx_ortodox_events_name_id ON ortodox_events(name_id) WHERE name_id
 CREATE INDEX idx_ortodox_events_rule ON ortodox_events(rule_id) WHERE rule_id IS NOT NULL;
 
 -- ============================================================
--- 6. Именины
+-- 6. гражданские праздники
+-- ============================================================
+CREATE TABLE civil_events (
+    id INTEGER,
+    g_month INTEGER,
+    g_day INTEGER,
+    civil_type_id INTEGER REFERENCES civil_type_meaning(id),
+    name TEXT NOT NULL,
+    rule_id INTEGER REFERENCES transition_rules(id),
+    rule_params TEXT,
+    PRIMARY KEY (id),
+    CHECK (g_month BETWEEN 1 AND 12),
+    CHECK (g_day BETWEEN 1 AND 31),
+    CHECK (
+        (rule_id IS NULL AND rule_params IS NULL)
+        OR
+        (rule_id IS NOT NULL AND rule_params IS NOT NULL)
+    )
+);
+
+CREATE INDEX idx_civil_events_date ON civil_events(g_month, g_day);
+CREATE INDEX idx_civil_events_rule ON civil_events(rule_id) WHERE rule_id IS NOT NULL;
+
+
+-- ============================================================
+-- 7. Именины
 -- ============================================================
 CREATE TABLE name_days (
     name TEXT NOT NULL,

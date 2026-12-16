@@ -307,6 +307,7 @@ class DaysDBRepo(SQLiteRepo, DaysRepo):
 
 
 async def update_transitive_events(db: aiosqlite.Connection, year: int) -> None:
+    # Обновить переходящие церковные праздники
     cursor = await db.execute(
         "SELECT E.id, R.name, E.rule_params FROM ortodox_events E "
         "JOIN transition_rules R ON R.id = E.rule_id "
@@ -317,10 +318,29 @@ async def update_transitive_events(db: aiosqlite.Connection, year: int) -> None:
         {"id": eid, "rule_name": rname, "params": json.loads(rparams)}
         for eid, rname, rparams in rows
     ]
-    updates = update_transitive_dates(year, events)
+    updates = update_transitive_dates(year, events, True)
     await db.executemany(
         "UPDATE ortodox_events SET j_month = ?, j_day = ? WHERE id = ?",
         [(jd.month, jd.day, eid) for eid, jd in updates],
+    )
+    # Обновить переходящие гражданские праздники
+    cursor = await db.execute(
+        "SELECT E.id, R.name, E.rule_params FROM civil_events E "
+        "JOIN transition_rules R ON R.id = E.rule_id "
+        "WHERE E.rule_id IS NOT NULL"
+    )
+    rows = await cursor.fetchall()
+    events = []
+    for eid, rname, rparams in rows:
+        events.append({"id": eid, "rule_name": rname, "params": json.loads(rparams)})
+    # events = [
+    #     {"id": eid, "rule_name": rname, "params": json.loads(rparams)}
+    #     for eid, rname, rparams in rows
+    # ]
+    updates = update_transitive_dates(year, events, False)
+    await db.executemany(
+        "UPDATE civil_events SET g_month = ?, g_day = ? WHERE id = ?",
+        [(gd.month, gd.day, eid) for eid, gd in updates],
     )
     await db.commit()
 
