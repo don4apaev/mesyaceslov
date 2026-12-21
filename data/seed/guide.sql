@@ -1,7 +1,7 @@
 INSERT INTO work_meaning (id, name) VALUES
-    (1, 'Выходной'),
-    (2, 'Сокращённый рабочий'),
-    (3, 'Рабочий');
+    (1, 'выходной'),
+    (2, 'сокращённый рабочий'),
+    (3, 'рабочий');
 
 INSERT INTO fasting_type (id, name) VALUES
     (0, NULL),
@@ -37,5 +37,5 @@ INSERT INTO crowning_meaning (id, name) VALUES
 
 INSERT INTO civil_type_meaning  (id, name) VALUES
     (0, 'День воинской славы'),
-    (1, 'Профессиональный праздник'),
-    (2, 'Памятная дата');
+    (1, 'Памятная дата'),
+    (2, 'День города');
