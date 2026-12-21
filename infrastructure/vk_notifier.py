@@ -423,47 +423,11 @@ class VKNotifier(Notifier):
         Обработка команд Вчера, Сегодня, Завтра - показать кнопки
         """
         text = MES.Day_quest
-    #     if re.search(CMD_YESTERDAY, message.text, re.IGNORECASE) is not None:
-    #         cmd = CMD_YESTERDAY
-    #     elif re.search(CMD_TOMORROW, message.text, re.IGNORECASE) is not None:
-    #         cmd = CMD_TOMORROW
-    #     else:
-    #         cmd = CMD_TODAY
-    #     # Назначаем кнопки
-    #     keyboard = Keyboard(inline=True)
-    #     keyboard.add(Callback(MES.Btn_signs, payload={"cmd": BTN_SIGN, "day": cmd}))
-    #     keyboard.row()
-    #     keyboard.add(Callback(MES.Btn_saints, payload={"cmd": BTN_HOLY, "day": cmd}))
-    #     await message.answer(text, keyboard=keyboard)
-
-    # @self._bot.on.raw_event(
-    #     GroupEventType.MESSAGE_EVENT,
-    #     MessageEvent,
-    #     rules.FuncRule(lambda m: m.payload.get("cmd") in (BTN_SIGN, BTN_HOLY)),
-    # )
-    # @except_log
-    # async def slovo_send_by_request(event):
-    #     """
-    #     Обработка команд /today, /tomorrow, /yesterday - результат нажатия кнопки
-    #     """
-    #     # Получаем часовой пояс пользователя
-    #     user = await self._users.get_user_info(event.user_id, VKNotifier.platform)
         user_id = message.peer_id
         user = await self._users.get_user_info(user_id, VKNotifier.platform)
         if user is None:
             user = {"timezone": 0}
-    #     # Получаем запрашиваемый день
-    #     if event.payload["day"] == CMD_YESTERDAY:
-    #         day = Days.YESTERDAY
-    #     elif event.payload["day"] == CMD_TOMORROW:
-    #         day = Days.TOMMOROW
-    #     else:
-    #         day = Days.TODAY
-    #     # Получаем Слово на день
-    #     if event.payload["cmd"] == BTN_SIGN:
-    #         text_func = self._ms_producer.make_sign
-    #     else:
-    #         text_func = self._ms_producer.make_holy
+        # Получаем запрашиваемый день
         if re.search(CMD_YESTERDAY, message.text, re.IGNORECASE) is not None:
             day = Days.YESTERDAY
         elif re.search(CMD_TOMORROW, message.text, re.IGNORECASE) is not None:

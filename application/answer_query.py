@@ -27,6 +27,8 @@ class AnswerQuery:
         # Получаем список поминаемых святых
         if len(saints_list := await self._days.get_saints(date)) == 0:
             self._logger.error(f"Can't find saits info for {date.day}.{date.month}")
+        # Получаем список гражданских праздников
+        civils_list = await self._days.get_civil(date)
         # Получаем приметы
         sign = await self._signs.get_for_date(date)
 
@@ -39,8 +41,9 @@ class AnswerQuery:
                 crowning=crowning,
                 holy=holy,
                 saints=saints_list,
-                sign=sign
-                )
+                civils=civils_list,
+                sign=sign,
+            )
         except Exception:
             self._logger.exception(
                 "Some exception while get Slovo for  %s.%s",

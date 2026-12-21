@@ -171,6 +171,7 @@ class DaysDBRepo(SQLiteRepo, DaysRepo):
         self._limit = 5
         self._days_cache: dict[date, tuple]  = {}
         self._saints_cache: dict[date, tuple]  = {}
+        self._civil_cache: dict[date, tuple]  = {}
         
     async def __aenter__(self):
         await SQLiteRepo.__aenter__(self)
@@ -279,6 +280,28 @@ class DaysDBRepo(SQLiteRepo, DaysRepo):
             )
             return ()
 
+    async def get_civil(self, day_date: date) -> tuple:
+            if day_date in self._civil_cache:
+                return self._civil_cache[day_date]
+            try:
+                sql_req = (
+                    "SELECT T.name, C.name FROM civil_events AS C "
+                    "LEFT JOIN civil_type_meaning AS T ON T.id=C.civil_type_id "
+                    "WHERE C.g_month=? AND C.g_day=?"
+                )
+                async with self.db.execute(
+                    sql_req, (self._month_conversion(day_date), day_date.day)
+                ) as cursor:
+                    civil = tuple(tuple(event) for event in (await cursor.fetchall()))
+                    self._cache(day_date, civil=civil)
+                    return civil
+            except Exception:
+                self._logger.exception(
+                    "Some exception while get %s info from civil_events",
+                    day_date
+                )
+                return ()
+
     def _month_conversion(self, day_date: date) -> int:
         if day_date.year != self._table_year:
             if day_date.month == 12:
@@ -289,7 +312,7 @@ class DaysDBRepo(SQLiteRepo, DaysRepo):
             return day_date.month
         
     def _cache(
-            self, day_date: date, day: tuple = (), saints: tuple = ()
+            self, day_date: date, day: tuple = (), saints: tuple = (), civil: tuple = ()
             ) -> None:
         if day:
             cache = self._days_cache
@@ -297,6 +320,9 @@ class DaysDBRepo(SQLiteRepo, DaysRepo):
         elif saints:
             cache = self._saints_cache
             data = saints
+        elif civil:
+            cache = self._civil_cache
+            data = civil
         else:
             return
         while len(cache) >= self._limit:

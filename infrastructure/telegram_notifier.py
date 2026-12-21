@@ -376,39 +376,11 @@ class TGNotifier(Notifier):
         """
         text = MES.Day_quest
         cmd = message.text.split("@")[0]
-    #     # Назначаем кнопки
-    #     keyboard = InlineKeyboardMarkup(row_width=1)
-    #     button_sing = InlineKeyboardButton(
-    #         text=MES.Btn_signs, callback_data=f"{BTN_SIGN}{cmd[1:]}"
-    #     )
-    #     button_holy = InlineKeyboardButton(
-    #         text=MES.Btn_saints, callback_data=f"{BTN_HOLY}{cmd[1:]}"
-    #     )
-    #     keyboard.add(button_sing, button_holy)
-    #     await self._bot.send_message(message.chat.id, text, reply_markup=keyboard)
-
-    # @except_log
-    # async def _slovo_send_by_request(self, call):
-    #     """
-    #     Обработка команд /today, /tomorrow, /yesterday - результат нажатия кнопки
-    #     """
-    #     message = call.message
         # Получаем часовой пояс пользователя
         user = await self._users.get_user_info(message.chat.id, TGNotifier.platform)
         if user is None:
             user = {"timezone": 0}
-    #     # Получаем запрашиваемый день
-    #     if call.data.endswith(CMD_YESTERDAY):
-    #         day = Days.YESTERDAY
-    #     elif call.data.endswith(CMD_TOMORROW):
-    #         day = Days.TOMMOROW
-    #     else:
-    #         day = Days.TODAY
-    #     # Получаем Слово на день
-    #     if call.data.startswith(BTN_SIGN):
-    #        text_func = self._ms_producer.make_sign
-    #     else:
-    #        text_func = self._ms_producer.make_holy
+        # Получаем запрашиваемый день
         if cmd.endswith(CMD_YESTERDAY):
             day = Days.YESTERDAY
         elif cmd.endswith(CMD_TOMORROW):

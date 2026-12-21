@@ -3,7 +3,7 @@ from datetime import datetime, timedelta, timezone
 from logging import Logger
 
 from domain.messages import Error
-from domain.models import make_evening_post, make_morning_post
+from domain.models import make_sign_post, make_saints_post
 from domain.ports import DaysRepo, Notifier, SignsRepo, UserRepo
 
 
@@ -64,16 +64,19 @@ class PublishDailyPost:
             if not is_channel:
                 user["text"] = Error
             return
-        _, _, fasting, f_type, _, holy = day_info
+        _, _, fasting, f_type, crowning, holy = day_info
         # Получаем список поминаемых святых
         if len(saints_list := await self._days.get_saints(date)) == 0:
             self._logger.error(f"Can't find saits info for {date.day}.{date.month}")
         try:
-            user["text"] = make_morning_post(post_date=date,
-                                holy=holy,
-                                fasting=fasting,
-                                f_type=f_type,
-                                saints=saints_list)
+            user["text"] = make_saints_post(
+                post_date=date,
+                holy=holy,
+                crowning=crowning,
+                fasting=fasting,
+                f_type=f_type,
+                saints=saints_list,
+            )
         except Exception:
             self._logger.exception(
                 "Some exception while get Slovo for %s.%s",
@@ -90,17 +93,16 @@ class PublishDailyPost:
             if not is_channel:
                 user["text"] = Error
             return
-        name, work, fasting, _, crowning, holy = day_info
+        name, _, _, _, _, holy = day_info
         # Получаем приметы
         sign = await self._signs.get_for_date(date)
         try:
-            user["text"] = make_evening_post(post_date=date,
-                                day_name=name,
-                                work=work,
-                                fasting=fasting,
-                                crowning=crowning,
-                                holy=holy,
-                                sign=sign)
+            user["text"] = make_sign_post(
+                post_date=date,
+                day_name=name,
+                holy=holy,
+                sign=sign,
+            )
         except Exception:
             self._logger.exception(
                 "Some exception while get Slovo for %s.%s",

@@ -65,6 +65,15 @@ Ort_Mesyacy = {
     12: "декабря",
 }
 
+Slav_Daysname = {
+    1: "понедельник",
+    2: "вторник",
+    3: "среда\N{FROG FACE}",
+    4: "четверг",
+    5: "пятница",
+    6: "суббота",
+    7: "воскресенье",
+}
 
 Znaki = {
     0: "\N{EIGHT POINTED BLACK STAR}",
@@ -194,24 +203,24 @@ def _arab_to_cyril(number: int) -> str:
         mult *= 10
     # Добавляем титло
     if len(cyr_number) > 1:
-        cyr_number = cyr_number[:-1] + "\u0483" + cyr_number[-1:] + "."
+        cyr_number = cyr_number[:-1] + "\u0483" + cyr_number[-1:]
     else:
-        cyr_number = cyr_number + "\u0483" + "."
+        cyr_number = cyr_number + "\u0483"
     return cyr_number
 
 
-def make_morning_post(
+def make_saints_post(
         post_date: date,
         holy: str,
+        crowning: str,
         fasting: str,
         f_type: str,
-        saints: tuple
+        saints: tuple,
         ) -> str:
     """
-    Сформировать пост для утренней рассылки
+    Сформировать пост для рассылки с церковными праздниками
     """
     slovo = "Сегодня "
-    # Пишем гражданские праздники, дни городов
 
     # Формируем дату по старому стилю и записываем её
     old_date = gregorian_to_julian(post_date)
@@ -226,8 +235,10 @@ def make_morning_post(
     # Заполняем великие праздники и пост
     if holy:
         slovo += f"\nВеликий праздник - {Znaki[1]} *{holy}*!\n"
+    slovo += "\n"
     if fasting and f_type:
-        slovo += f"\nИдёт {fasting}, {f_type}.\n"
+        slovo += f"Идёт {fasting}, {f_type}. "
+    slovo += f"{crowning.capitalize()}.\n"
 
     # Отделяем дни поминования от икон
     saint_slovo = ""
@@ -245,41 +256,37 @@ def make_morning_post(
     if len(icon_slovo):
         slovo += "\n\nПрославляются иконы Божей Матери:" + icon_slovo
 
-    # Заполняем мусульманские праздники
-
     return slovo
 
 
-def make_evening_post(
+def make_sign_post(
         post_date: date,
         day_name: str,
-        work: str,
-        fasting: str,
-        crowning: str,
         holy: str,
-        sign: str
+        sign: str,
         ) -> str:
     """
-    Сформировать пост для вечерней рассылки
+    Сформировать пост для рассылки с приметами
     """
-    slovo = f"Завтра *{day_name}*. "
-    if post_date.isoweekday() == 3:
-        slovo += "\N{FROG FACE} "
-
-    # Заполняем рабочесть, пост, венчание и великие праздники
-    slovo += f"{work} день, "
-    if fasting:
-        slovo += f"идёт {fasting}, "
-    else:
-        slovo += "поста нет, "
-    slovo += f"{crowning}."
+    slovo = f"Завтра *{day_name}*."
+    # Заполняем великие праздники
     if holy:
-        slovo += f"\nВеликий праздник - *{holy}*!"
+        slovo += f"\n\nВеликий праздник - *{holy}*!"
 
-    # Записываем приметы
+    # Записываем имя дня и приметы
     slovo += "\n\n" + sign
 
     return slovo
+
+
+def make_civil_post(
+        post_date: date,
+        work: str,
+        civils: list,
+        ) -> tuple:
+    """
+    """
+    ...
 
 
 def make_query_answer(
@@ -290,17 +297,17 @@ def make_query_answer(
         crowning: str,
         holy: str,
         saints: tuple,
+        civils: tuple,
         sign: str
         ) -> str:
     """
     Сформировать сообщение с праздниками и приметами за дату
     """
+    # Формируем дату по нововму и старому стилю и записываем
     slovo = (
-        f"{query_date.day} {Ort_Mesyacy[query_date.month]} {query_date.year} года "
+        f"{Slav_Daysname[query_date.isoweekday()].capitalize()}, "
+        f"{query_date.day} {Ort_Mesyacy[query_date.month]} {query_date.year} года или "
     )
-    # Пишем гражданские праздники, дни городов
-
-    # Формируем дату по старому стилю и записываем её
     old_date = gregorian_to_julian(query_date)
     ciril_day = _arab_to_cyril(old_date.day)
     creation_year = get_creation_year(query_date)
@@ -314,14 +321,24 @@ def make_query_answer(
     else:
         slovo += "."
 
-    # Заполняем рабочесть, пост, венчание и великие праздники
-    slovo += f"\n\n{work} день, "
-    if fasting:
-        slovo += f"идёт {fasting}, "
-    else:
-        slovo += "поста нет, "
-    slovo += f"{crowning}."
+    # Заполняем рабочесть, и гражданские праздники, если есть
+    slovo += f"\n\n{work} день."
+    if civils:
+        for civil in civils:
+            c_type, name = civil
+            print(c_type, type(c_type), name, type(name))
+            if c_type:
+                slovo += "\n" + Znaki[6] + " " + c_type + ": " + name
+            else:
+                slovo += "\n" + Znaki[6] + " " + name
 
+    # Заполняем пост и венчание
+    slovo += "\n\n"
+    if fasting:
+        slovo += f"Идёт {fasting}, "
+    else:
+        slovo += "Поста нет, "
+    slovo += f"{crowning}.\n"
     # Отделяем дни поминования от икон
     saint_slovo = ""
     icon_slovo = ""
@@ -338,10 +355,7 @@ def make_query_answer(
     if len(icon_slovo):
         slovo += "\n\nПрославляются иконы Божей Матери:" + icon_slovo
 
-    # Заполняем мусульманские праздники
-
     # Записываем приметы
-
     slovo += f"\n\n*{day_name}*. "
     slovo += "\n\n" + sign
 
