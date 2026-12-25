@@ -434,11 +434,10 @@ class VKNotifier(Notifier):
             message.peer_id, VKNotifier.platform
         )) and user["admin"] == True:
             text_to_wall = message.text.removeprefix(CMD_TO_WALL)
-            # self._logger.debug("Try to post to VK Wall: %s", text_to_wall)
             try:
                 await self._bot.api.wall.post(
                     message=text_to_wall,
-                    from_group=1,
+                    from_group=True,
                     owner_id=self._group_id
                 )
             except (VKAPIError, aiohttpErrors) as e:
@@ -447,7 +446,6 @@ class VKNotifier(Notifier):
             else:
                 text = MES.Post_success
                 self._logger.debug(text)
-            # text = "Пост на стену временно не работает"
         await message.reply(text)
 
     @except_log

@@ -1,5 +1,12 @@
 from datetime import date
-from typing import Protocol
+from typing import Protocol, TypedDict
+
+
+class MailingInfo(TypedDict):
+    content_type: str
+    day_type: str | None
+    day_mark: str | None
+    hour_utc: int | None
 
 
 class UserRepo(Protocol):
@@ -10,10 +17,10 @@ class UserRepo(Protocol):
     async def get_channel_info(self, platform: int) -> dict | None: ...
 
     async def get_user_mailings(self, user_id: int, platform: int) \
-        -> dict[str, dict[str, int | str | None]]: ...
+        -> dict[str, MailingInfo]: ...
 
     async def get_channel_mailings(self, platform: int) \
-        -> dict[str, dict[str, int | str | None]]: ...
+        -> dict[str, MailingInfo]: ...
     
     async def set_user_mailing(
         self, user_id: int, platform: int, mailing: bool

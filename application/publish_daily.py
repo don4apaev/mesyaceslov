@@ -64,7 +64,7 @@ class PublishDailyPost:
             self,
             user: dict,
             content_type: str,
-            day_type: str | None,
+            day_type: str,
             is_channel: bool=False
         ) -> None:
         date = datetime.now(timezone(timedelta(hours=user["timezone"]))).date()
