@@ -347,6 +347,7 @@ class TGNotifier(Notifier):
             time = parse_mailing_time(cmd_list[2])
             if time is None:
                 return MES.Post_mail_val_error.format(cmd_list[2])
+            db_time = (time - wall_info["timezone"]) % 24
             
         await self._users.set_channel_mailing_time(
             TGNotifier.platform,
