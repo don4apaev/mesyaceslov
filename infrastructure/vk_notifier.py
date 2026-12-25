@@ -325,7 +325,6 @@ class VKNotifier(Notifier):
             if wall is None:
                 await self._bot.reply_to(message, MES.Wall_Error)
                 return
-            print(subcmds)
             if len(subcmds) == 0:
                 # Только запрос - вернуть настройки
                 text = await self._wall_edit_show(wall)

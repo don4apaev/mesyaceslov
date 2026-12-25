@@ -36,10 +36,8 @@ class PublishDailyPost:
 
             # Публикация на стену или в канал
             channel = await self._users.get_channel_info(platform)
-            print(channel)
             if channel:
                 mailing = await self._users.get_channel_mailings(platform)
-                print(mailing)
                 for content_type in mailing:
                     if mailing[content_type]["hour_utc"] == cur_hour_utc:
                         await self._make_mail(
