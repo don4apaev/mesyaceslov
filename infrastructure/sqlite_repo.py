@@ -38,7 +38,7 @@ class SQLiteRepo:
 class UserDBRepo(SQLiteRepo, UserRepo):
     async def add_user(self, user_id: int, platform: int) -> bool:
         async with self.lock:
-            sql_req = "SELECT * FROM users WHERE id=? AND type=?"
+            sql_req = "SELECT * FROM users WHERE id=? AND platform=?"
             cursor = await self.db.execute(sql_req, (user_id, platform))
             user = await cursor.fetchone()
             if user:
@@ -47,11 +47,11 @@ class UserDBRepo(SQLiteRepo, UserRepo):
                 )
                 return False
             sql_req = (
-                "INSERT INTO users (id, type, admin, mailing, timezone, today, tomorrow) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?)"
+                "INSERT INTO users (id, platform, admin, timezone) "
+                "VALUES (?, ?, ?, ?)"
             )
             cursor = await self.db.execute(
-                sql_req, (user_id, platform, False, None, 3, None, None)
+                sql_req, (user_id, platform, False, 3,)
             )
             await self.db.commit()
             self._logger.debug(f"New user {user_id} in {platform} addded to DB")
@@ -59,8 +59,8 @@ class UserDBRepo(SQLiteRepo, UserRepo):
 
     async def get_user_info(self, user_id: int, platform: int) -> dict | None:
         async with self.lock:
-            keys = ("id", "admin", "mailing", "timezone", "today", "tomorrow")
-            sql_req = f"SELECT {','.join(keys)} FROM users WHERE id=? AND type=?"
+            keys = ("id", "admin", "timezone", "mailing")
+            sql_req = f"SELECT {','.join(keys)} FROM users WHERE id=? AND platform=?"
             async with self.db.execute(sql_req, (user_id, platform)) as cursor:
                 user = await cursor.fetchone()
                 if not user:
@@ -70,17 +70,33 @@ class UserDBRepo(SQLiteRepo, UserRepo):
     async def get_channel_info(self, platform: int) -> dict | None:
         return await self.get_user_info(CHANNEL_DB_ID, platform)
 
+    async def get_user_mailings(self, user_id: int, platform: int) -> dict:
+        async with self.lock:
+            sql_req = (
+                "SELECT CT.mark, CT.name, DT.mark, DT.name, M.hour_utc "
+                "FROM content_type_meaning AS CT "
+                "LEFT JOIN mailings AS M ON M.content_type = CT.id AND M.id = ? AND M.platform = ? "
+                "LEFT JOIN day_type_meaning AS DT ON DT.id = M.day_type"
+            )
+            async with self.db.execute(sql_req, (user_id, platform)) as cursor:
+                mailings = await cursor.fetchall()
+                return {cm: {"content_type": ct, "day_type": dt, "day_mark": dm, "hour_utc": h} 
+                        for cm, ct, dm, dt, h in mailings}
+
+    async def get_channel_mailings(self, platform: int) -> dict:
+        return await self.get_user_mailings(CHANNEL_DB_ID, platform)
+
     async def _set_user_field(
         self, user_id: int, platform: int, field_name: str, field_value: bool | int
     ) -> bool:
         async with self.lock:
-            sql_req = "SELECT * FROM users WHERE id=? AND type=?"
+            sql_req = "SELECT * FROM users WHERE id=? AND platform=?"
             cursor = await self.db.execute(sql_req, (user_id, platform))
             user = await cursor.fetchone()
             if not user:
                 self._logger.error(f"No user {user_id} in {platform} in DB")
                 return False
-            sql_req = f"UPDATE users SET {field_name} = ? WHERE id=? AND type=?"
+            sql_req = f"UPDATE users SET {field_name} = ? WHERE id=? AND platform=?"
             await self.db.execute(sql_req, (field_value, user_id, platform))
             await self.db.commit()
             self._logger.debug(
@@ -101,63 +117,72 @@ class UserDBRepo(SQLiteRepo, UserRepo):
     async def set_channel_timezone(self, platform: int, timezone: int) -> bool:
         return await self.set_user_timezone(CHANNEL_DB_ID, platform, timezone)
 
-    async def set_user_today_time(
-        self, user_id: int, platform: int, today_time: int
+    async def set_user_mailing_time(
+        self, user_id: int, platform: int, content_type: str, day_type: str | None, hour_utc: int | None
     ) -> bool:
-        return await self._set_user_field(user_id, platform, "today", today_time)
+        async with self.lock:
+            sql_req = "SELECT id FROM content_type_meaning WHERE mark=?"
+            cursor = await self.db.execute(sql_req, (content_type,))
+            content = await cursor.fetchone()
+            if content is None:
+                return False
+            content = content[0]
+            day = None
+            if day_type is not None:
+                sql_req = "SELECT id FROM day_type_meaning WHERE mark=?"
+                cursor = await self.db.execute(sql_req, (day_type,))
+                day = await cursor.fetchone()
+                if day is None:
+                    return False
+                day = day[0]
+            sql_req = (
+                "INSERT OR REPLACE INTO  mailings (id, platform, content_type, day_type, hour_utc) " \
+                "VALUES (?, ?, ?, ?, ?)"
+            )
+            await self.db.execute(sql_req, (user_id, platform, content, day, hour_utc))
+            await self.db.commit()
+            self._logger.debug(
+                f"Update mailings for {user_id} in {platform}: content {content_type}({content}) " \
+                f"to {day_type}({day}) at {hour_utc}"
+            )
+            return True
 
-    async def set_channel_today_time(self, platform: int, today_time: int) -> bool:
-        return await self.set_user_today_time(CHANNEL_DB_ID, platform, today_time)
-
-    async def set_user_tomorrow_time(
-        self, user_id: int, platform: int, tomorrow_time: int
+    async def set_channel_mailing_time(
+        self, platform: int, content_type: str, day_type: str | None, hour_utc: int | None
     ) -> bool:
-        return await self._set_user_field(user_id, platform, "tomorrow", tomorrow_time)
+        return await self.set_user_mailing_time(CHANNEL_DB_ID, platform, content_type, day_type, hour_utc)
 
-    async def set_channel_tomorrow_time(self, platform: int, tomorrow_time: int) -> bool:
-        return await self.set_user_tomorrow_time(CHANNEL_DB_ID, platform, tomorrow_time)
-
-    async def _get_mailing_users(
-            self, platform: int, mailing_type: str, hour_utc: int
+    async def get_mailing_users(
+            self, platform: int, content_type: str, day_type: str, hour_utc: int
             ) -> tuple:
         async with self.lock:
-            keys = (
-                "id",
-                "timezone",
-            )
             sql_req = (
-                f"SELECT {','.join(keys)} FROM users "
-                f'WHERE type=? AND mailing=? AND {mailing_type}=?'
+                "SELECT U.id, U.timezone FROM users AS U "
+                "JOIN mailings AS M ON M.id = U.id AND M.platform = U.platform "
+                "JOIN content_type_meaning AS CT ON CT.id = M.content_type "
+                "JOIN day_type_meaning AS DT ON DT.id = M.day_type "
+                "WHERE U.mailing=1 AND U.platform=? AND CT.mark=? AND DT.mark=? AND "
+                "M.hour_utc=? AND U.id != ?"
             )
-            async with self.db.execute(sql_req, (platform, True, hour_utc)) as cursor:
+            async with self.db.execute(sql_req, (platform, content_type, day_type,
+                                                 hour_utc, CHANNEL_DB_ID)) as cursor:
                 users = await cursor.fetchall()
-                if len(users) == 0:
-                    return ()
-                return tuple(dict(zip(keys, user)) for user in users)
-
-    async def get_today_mailing_users(
-            self, platform: int, hour_utc: int
-            ) -> tuple:
-        return await self._get_mailing_users(platform, "today", hour_utc)
-
-    async def get_tomorrow_mailing_users(
-            self, platform: int, hour_utc: int
-            ) -> tuple:
-        return await self._get_mailing_users(platform, "tomorrow", hour_utc)
+                return tuple({"id": user[0], "timezone": user[1]} for user in users)
 
     async def get_users(self, platform: int) -> tuple:
         async with self.lock:
-            keys = ("id", "mailing", "timezone", "today", "tomorrow")
-            sql_req = f"SELECT {','.join(keys)} FROM users WHERE type=?"
+            sql_req = "SELECT id, mailing, timezone FROM users WHERE platform=?"
             async with self.db.execute(sql_req, (platform,)) as cursor:
                 users = await cursor.fetchall()
                 if len(users) == 0:
                     return ()
-                return tuple(dict(zip(keys, user)) for user in users)
+                return tuple(
+                    {"id": user[0], "mailing": user[1], "timezone": user[2]}
+                    for user in users)
 
     async def get_admins(self, platform: int) -> tuple:
         async with self.lock:
-            sql_req = "SELECT id FROM users WHERE type=? AND admin=1"
+            sql_req = "SELECT id FROM users WHERE platform=? AND admin=1"
             async with self.db.execute(sql_req, (platform,)) as cursor:
                 admins = await cursor.fetchall()
                 if len(admins) == 0:
@@ -374,8 +399,15 @@ async def update_transitive_events(db: aiosqlite.Connection, year: int) -> None:
 async def get_work_calendar(year: int) -> dict:
     holydays = {}
     url = f"https://xmlcalendar.ru/data/ru/{year}/calendar.xml"
-    async with aiohttp.ClientSession() as session, session.get(url) as response:
-        calendar = (await response.read()).decode()
+    for attempt in range(3):
+        try:
+            timeout = aiohttp.ClientTimeout(total=30, sock_connect=10)
+            async with aiohttp.ClientSession(timeout=timeout) as session, session.get(url) as response:
+                calendar = (await response.read()).decode()
+            break
+        except (aiohttp.ClientError, asyncio.TimeoutError):
+            await asyncio.sleep(5)
+
     root = ET.fromstring(calendar)
     xmldays = root.find("days")
     if xmldays is None:

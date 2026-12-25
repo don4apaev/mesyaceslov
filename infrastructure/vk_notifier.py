@@ -9,11 +9,10 @@ from aiohttp import ClientError as aiohttpErrors
 from vkbottle import API, Callback, GroupEventType, Keyboard, Text, VKAPIError
 from vkbottle.bot import Bot, MessageEvent, rules
 
+import domain.constants as CONST
 import domain.messages as MES
 from application.answer_query import AnswerQuery
 from domain.models import (
-    Days,
-    PlatformType,
     hours_ending,
     make_mailing_info,
     make_timezone_info,
@@ -36,29 +35,53 @@ CMD_STAT = ("стат", "stat")
 CMD_TO_ALL = "рассылка: "
 CMD_TO_WALL = "опубликовать: "
 CMD_WALL = "стена"
-CMD_WALL_TIMEZONE = " пояс "
-CMD_WALL_TODAY = " cегодня "
-CMD_WALL_TOMORROW = " завтра "
+CMD_WALL_TIMEZONE = "пояс"
+CMD_WALL_SIGN = "приметы"
+CMD_WALL_HOLY = "церковные"
+CMD_WALL_CIVIL = "гражданские"
+CMD_WALL_TYPE = {
+    CMD_WALL_SIGN: CONST.CONTENT_SIGN,
+    CMD_WALL_HOLY: CONST.CONTENT_HOLY,
+    CMD_WALL_CIVIL: CONST.CONTENT_CIVIL,
+}
+CMD_WALL_TODAY = "cегодня"
+CMD_WALL_TOMORROW = "завтра"
+CMD_WALL_DAY = {
+    CMD_WALL_TODAY: CONST.DAY_TODAY,
+    CMD_WALL_TOMORROW: CONST.DAY_TOMORROW,
+}
+CMD_WALL_STOP = "стоп"
 CMD_TODAY = "Сегодня"
 CMD_TOMORROW = "Завтра"
 CMD_YESTERDAY = "Вчера"
 CMD_TIMEZONE = "Часовой пояс"
 CMD_MAILING = "Рассылка"
 BTN_CANCEL = "editing_cancel"
-BTN_SIGN = "sign"
-BTN_HOLY = "holy"
 BTN_TZ_CHANGE = "TZ_change"
 BTN_ML_TIME_BACK = "MLNG_back"
 BTN_ML_TURN_TO = "MLNG_turn"
 BTN_ML_TIME_EDIT = "MLNG_edit"
-BTN_ML_TODAY = "today"
-BTN_ML_TOMORROW = "tomorrow"
+BTN_ML_TYPE_SIGN = CONST.CONTENT_SIGN
+BTN_ML_TYPE_HOLY = CONST.CONTENT_HOLY
+BTN_ML_TYPE_CIVIL = CONST.CONTENT_CIVIL
+BTN_ML_TYPE = {
+    BTN_ML_TYPE_SIGN: MES.Mailing_type_sign,
+    BTN_ML_TYPE_HOLY: MES.Mailing_type_holy,
+    BTN_ML_TYPE_CIVIL: MES.Mailing_type_civil, 
+}
+BTN_ML_TODAY = CONST.DAY_TODAY
+BTN_ML_TOMORROW = CONST.DAY_TOMORROW
+BTN_ML_DAY = {
+    BTN_ML_TODAY: MES.Mailing_time_now,
+    BTN_ML_TOMORROW: MES.Mailing_time_next,
+}
+BTN_ML_DAY_SET = "MLNG_day"
 BTN_ML_TIME_SET = "MLNG_time"
 BTN_ON = "on"
 BTN_OFF = "off"
 
 class VKNotifier(Notifier):
-    platform = PlatformType.VK.value
+    platform = CONST.PlatformType.VK.value
 
     def __init__(self,
             bot_token: str,
@@ -124,10 +147,15 @@ class VKNotifier(Notifier):
         self._bot.on.raw_event(
             GroupEventType.MESSAGE_EVENT,
             MessageEvent,
+            rules.FuncRule(lambda m: isinstance(m.payload, dict) and m.payload.get("cmd") == BTN_ML_DAY_SET),
+        ) (self._mailing_day_select)
+        self._bot.on.raw_event(
+            GroupEventType.MESSAGE_EVENT,
+            MessageEvent,
             rules.FuncRule(
                 lambda m: isinstance(m.payload, dict)
                 and m.payload.get("cmd") == BTN_ML_TIME_SET
-                and m.payload.get("set") == BTN_ON
+                and m.payload.get("set") in BTN_ML_DAY
             ),
         ) (self._mailing_time_change)
         self._bot.on.raw_event(
@@ -149,7 +177,7 @@ class VKNotifier(Notifier):
     @except_log
     async def _welcome_send(self, message):
         """
-        Начало работы с ботом: оповещение и опрос
+        Начало работы с ботом, команда CMD_START: оповещение и опрос
         """
         self._logger.info(f"New VK user {message.peer_id}")
         if await self._users.add_user(message.peer_id, VKNotifier.platform):
@@ -176,14 +204,17 @@ class VKNotifier(Notifier):
             user = await self._users.get_user_info(
                 message.peer_id, VKNotifier.platform
             )
+            mailing = await self._users.get_user_mailings(
+                message.peer_id, VKNotifier.platform
+            )
             text = MES.Already + "\n" + make_timezone_info(user)
-            text += "\n" + make_mailing_info(user)
+            text += "\n" + make_mailing_info(user, mailing)
             await message.answer(text)
 
     @except_log
     async def _help_send(self, message):
         """
-        Подсказка - вывод доступных команд
+        Подсказка, команда CMD_HELP: вывод доступных команд
         """
         if message.peer_id < 2000000000:
             keyboard = Keyboard(one_time=False)
@@ -208,15 +239,16 @@ class VKNotifier(Notifier):
                     " или ".join([f"\"{cmd}\"" for cmd in CMD_STAT]),
                     CMD_TO_ALL, CMD_TO_WALL
                 ) + '\n\n' + MES.Post_help.format(
-                    CMD_WALL, CMD_WALL_TIMEZONE, 
-                    CMD_WALL_TODAY, CMD_WALL_TOMORROW
+                    CMD_WALL, CMD_WALL_TIMEZONE, CMD_WALL_HOLY,
+                    CMD_WALL_SIGN, CMD_WALL_CIVIL, CMD_WALL_TODAY,
+                    CMD_WALL_TOMORROW, CMD_WALL_STOP
                 )
             )
 
     @except_log
     async def _stat_send(self, message):
         """
-        Статистика по боту
+        обработка команды CMD_STAT: статистика по боту
         """
         text = MES.Unknown
         # Только если пользователь существует и администратор
@@ -241,7 +273,7 @@ class VKNotifier(Notifier):
     @except_log
     async def _send_from_admin_to_all(self, message):
         """
-        Статистика по боту
+        Обработка команды CMD_TO_ALL: рассылка всем пользователям в БД
         """
         text = MES.Unknown
         # Только если пользователь существует и администратор
@@ -279,129 +311,131 @@ class VKNotifier(Notifier):
     @except_log
     async def _wall_edit(self, message):
         """
-        Управление публикациями на стене
+        обработка команды CMD_WALL: управление публикациями на стене
         """
         text = MES.Unknown
         # Только если пользователь существует и администратор
         if (user := await self._users.get_user_info(
             message.peer_id, VKNotifier.platform
         )) and user["admin"] == True:
-            subcmd = message.text.removeprefix(CMD_WALL)
+            subcmds = message.text.removeprefix(CMD_WALL).split()
             wall = await self._users.get_channel_info(
                     VKNotifier.platform
                 )
             if wall is None:
                 await self._bot.reply_to(message, MES.Wall_Error)
                 return
-            if subcmd == '':
+            print(subcmds)
+            if len(subcmds) == 0:
                 # Только запрос - вернуть настройки
-                tz = wall["timezone"]-3
-                if tz < 0:
-                    tz_suf = f"{tz}."
-                elif tz > 0:
-                    tz_suf = f"+{tz}."
-                else:
-                    tz_suf = "."
-                text = MES.Post_tz.format(tz_suf)
-                if wall["today"] is not None:
-                    time = (wall["today"] + wall["timezone"]) % 24
-                    td_suf = MES.Mailing_info_time_on.format(
-                        time,
-                        hours_ending(time)
-                    )
-                else:
-                    td_suf = MES.Mailing_info_time_off
-                text += "\n" + MES.Post_today.format(td_suf)
-                if wall["tomorrow"] is not None:
-                    time = (wall["tomorrow"] + wall["timezone"]) % 24
-                    tm_suf = MES.Mailing_info_time_on.format(
-                        time,
-                        hours_ending(time)
-                    )
-                else:
-                    tm_suf = MES.Mailing_info_time_off
-                text += "\n" + MES.Post_tomorrow.format(tm_suf)
-            elif subcmd.startswith(CMD_WALL_TIMEZONE):
+                text = await self._wall_edit_show(wall)
+            elif subcmds[0] == CMD_WALL_TIMEZONE:
                 # Редактирование часового пояса
-                val = subcmd.removeprefix(CMD_WALL_TIMEZONE)
-                tz = parse_tz(val)
-                if tz is None:
-                    text = MES.Post_tz_error.format(val)
+                if len(subcmds) == 2:
+                    text = await self._wall_edit_timezone(subcmds[1])
                 else:
-                    timezone = tz + 3
-                    await self._users.set_channel_timezone(
-                        VKNotifier.platform,
-                        timezone
-                    )
-                    if tz < 0:
-                        tz_suf = f"{tz}."
-                    if tz > 0:
-                        tz_suf = f"+{tz}."
-                    else:
-                        tz_suf = "."
-                    text = MES.Post_tz.format(tz_suf)
-            elif subcmd.startswith(CMD_WALL_TODAY):
-                # Редактирование публикации святых на сегодня
-                val = subcmd.removeprefix(CMD_WALL_TODAY)
-                time = parse_mailing_time(val)
-                if time is None:
-                    db_time = time
+                    text = MES.Post_tz_form_error.format(len(subcmds), ' '.join(subcmds))
+            elif subcmds[0] in CMD_WALL_TYPE:
+                # Редактирование времени публикации
+                if (len(subcmds) == 2 and subcmds[1] == CMD_WALL_STOP) or \
+                (len(subcmds) == 3 and subcmds[1] in CMD_WALL_DAY):
+                    text = await self._wall_edit_mailing(wall, subcmds)
                 else:
-                    db_time = (time - wall["timezone"]) % 24
-                await self._users.set_channel_today_time(
-                    VKNotifier.platform,
-                    db_time
-                )
-                if time is not None:
-                    td_suf = MES.Mailing_info_time_on.format(
-                        time,
-                        hours_ending(time)
-                    )
-                else:
-                    td_suf = MES.Mailing_info_time_off
-                text = MES.Post_today.format(td_suf)
-            elif subcmd.startswith(CMD_WALL_TOMORROW):
-                # Редактирование публикации святых на сегодня
-                val = subcmd.removeprefix(CMD_WALL_TOMORROW)
-                time = parse_mailing_time(val)
-                if time is None:
-                    db_time = time
-                else:
-                    db_time = (time - wall["timezone"]) % 24
-                await self._users.set_channel_tomorrow_time(
-                    VKNotifier.platform,
-                    db_time
-                )
-                if time is not None:
-                    tm_suf = MES.Mailing_info_time_on.format(
-                        time,
-                        hours_ending(time)
-                    )
-                else:
-                    tm_suf = MES.Mailing_info_time_off
-                text = MES.Post_tomorrow.format(tm_suf)
+                    text = MES.Post_mail_form_error.format(len(subcmds), ' '.join(subcmds))
             else:
                 # Ошибка распознавания
                 text = (
-                    MES.Post_parse_error.format(subcmd) + '\n\n' + 
+                    MES.Post_parse_error.format(' '.join(subcmds)) + '\n\n' +
                     MES.Post_help.format(
-                        CMD_WALL, CMD_WALL_TIMEZONE, 
-                        CMD_WALL_TODAY, CMD_WALL_TOMORROW
+                        CMD_WALL, CMD_WALL_TIMEZONE, CMD_WALL_HOLY,
+                        CMD_WALL_SIGN, CMD_WALL_CIVIL, CMD_WALL_TODAY,
+                        CMD_WALL_TOMORROW, CMD_WALL_STOP
                     )
                 )
         await message.reply(text)
 
+    async def _wall_edit_show(self, wall_info: dict) -> str:
+        tz = wall_info["timezone"]-3
+        tz_suf = ""
+        if tz < 0:
+            tz_suf = f"{tz}"
+        elif tz > 0:
+            tz_suf = f"+{tz}"
+        text = MES.Post_tz.format(tz_suf)
+        mailing = await self._users.get_channel_mailings(VKNotifier.platform)
+        mail_inf = ""
+        for m in mailing.values():
+            if m["hour_utc"] is not None:
+                time = (m["hour_utc"] + wall_info["timezone"]) % 24
+                mail_inf += MES.Mailing_info_time_on.format(
+                    m["content_type"],
+                    m["day_type"],
+                    time,
+                    hours_ending(time)
+                )
+            else:
+                mail_inf += MES.Mailing_info_time_off.format(m["content_type"])
+        text += '\n' + MES.Post_mailing.format(mail_inf)
+        return text
+        
+    async def _wall_edit_timezone(self, value: str) -> str:
+        tz = parse_tz(value)
+        if tz is None:
+            return MES.Post_tz_val_error.format(value)
+        timezone = tz + 3
+        await self._users.set_channel_timezone(
+            VKNotifier.platform,
+            timezone
+        )
+        tz_suf = ""
+        if tz < 0:
+            tz_suf = f"{tz}"
+        if tz > 0:
+            tz_suf = f"+{tz}"
+        return MES.Post_tz.format(tz_suf)
+
+    async def _wall_edit_mailing(self, wall_info: dict, cmd_list: list):
+        if cmd_list[1] == CMD_WALL_STOP:
+            day = None
+            db_time = None
+        else:
+            day = CMD_WALL_DAY[cmd_list[1]]
+            time = parse_mailing_time(cmd_list[2])
+            if time is None:
+                return MES.Post_mail_val_error.format(cmd_list[2])
+            db_time = (time - wall_info["timezone"]) % 24
+
+        await self._users.set_channel_mailing_time(
+            VKNotifier.platform,
+            CMD_WALL_TYPE[cmd_list[0]], day, db_time
+        )
+        mailing = await self._users.get_channel_mailings(VKNotifier.platform)
+        mail_inf = ""
+        for m in mailing.values():
+            if m["hour_utc"] is not None:
+                time = (m["hour_utc"] + wall_info["timezone"]) % 24
+                mail_inf += MES.Mailing_info_time_on.format(
+                    m["content_type"],
+                    m["day_type"],
+                    time,
+                    hours_ending(time)
+                )
+            else:
+                mail_inf += MES.Mailing_info_time_off.format(m["content_type"])
+        return MES.Post_mailing.format(mail_inf)
+
     @except_log
     async def _post_from_admin_to_wall(self, message):
         """
-        Управление публикациями на стене
+        Обработка команды CMD_TO_WALL: опубликовать текст в стене
         """
         text = MES.Unknown
         # Только если пользователь существует и администратор
         if (user := await self._users.get_user_info(
             message.peer_id, VKNotifier.platform
         )) and user["admin"] == True:
-            # text_to_wall = message.text.removeprefix(CMD_TO_WALL)
+            text_to_wall = message.text.removeprefix(CMD_TO_WALL)
+            self._logger.debug("Try to post to VK Wall: %s", text_to_wall)
             # try:
             #     await self._bot.api.wall.post(
             #         message=text_to_wall,
@@ -420,31 +454,29 @@ class VKNotifier(Notifier):
     @except_log
     async def _slovo_reply_commands(self, message):
         """
-        Обработка команд Вчера, Сегодня, Завтра - показать кнопки
+        Обработка команд CMD_TODAY, CMD_TOMORROW, CMD_YESTERDAY: показать информацию о дне
         """
-        text = MES.Day_quest
         user_id = message.peer_id
         user = await self._users.get_user_info(user_id, VKNotifier.platform)
         if user is None:
             user = {"timezone": 0}
         # Получаем запрашиваемый день
         if re.search(CMD_YESTERDAY, message.text, re.IGNORECASE) is not None:
-            day = Days.YESTERDAY
+            day = CONST.Days.YESTERDAY
         elif re.search(CMD_TOMORROW, message.text, re.IGNORECASE) is not None:
-            day = Days.TOMMOROW
+            day = CONST.Days.TOMMOROW
         else:
-            day = Days.TODAY
+            day = CONST.Days.TODAY
         text = await self._answer_query.execute(user, day)
         text = self._strip_text(text)
-        # Отредактировать сообщение
-        # await event.edit_message(text)
+        # Отправить сообщение
         await message.answer(text)
         self._logger.debug(f"Send Slovo for request of VK user {user_id}")
 
     @except_log
     async def _timezone_start_choice(self, message):
         """
-        Обработка команды /timezone - спросить, что делаем
+        Обработка команды CMD_TIMEZONE: спросить, что делаем
         """
         keyboard = None
         if user := await self._users.get_user_info(
@@ -457,13 +489,13 @@ class VKNotifier(Notifier):
             keyboard.add(Callback(MES.Btn_change, payload={"cmd": BTN_TZ_CHANGE}))
             keyboard.add(Callback(MES.Btn_nothing, payload={"cmd": BTN_CANCEL}))
         else:
-            text = MES.Error
+            text = MES.User_Error.format(CMD_START[0])
         await message.answer(text, keyboard=keyboard)
 
     @except_log
     async def _timezone_change(self, event):
         """
-        Обработка команды /timezone - запросить и ожидать ввод
+        Обработка команды CMD_TIMEZONE, кнопка BTN_TZ_CHANGE: - запросить и ожидать ввод
         """
         message = (
             await self._bot.api.request(
@@ -476,19 +508,22 @@ class VKNotifier(Notifier):
         )["response"]["items"][0]
         text = message["text"][: message["text"].rindex("\n")]
         text += MES.TZ_quest
+
         keyboard = Keyboard(inline=True)
         keyboard.add(Callback(MES.Btn_undo, payload={"cmd": BTN_CANCEL}))
+
         # Запомнить пользователя
         self._user_inreract[event.peer_id] = {
             "type": 1,
             "msg": event.conversation_message_id,
         }
+
         await event.edit_message(text, keyboard=keyboard)
 
     @except_log
     async def _mailing_start_choice(self, message):
         """
-        Обработка команды /mailing - спросить, что делаем
+        Обработка команды CMD_MAILING - спросить, что делаем
         """
         text, keyboard = await self._make_mailing_choice(message.peer_id)
         if keyboard:
@@ -498,7 +533,8 @@ class VKNotifier(Notifier):
     @except_log
     async def _mailing_turn(self, event):
         """
-        Обработка команды /mailing - переключить и запросить дальнейшие действия
+        Обработка команды CMD_MAILING, кнопки BTN_ML_TURN_TO, set BTN_ON/BTN_OFF:
+        переключить и запросить дальнейшие действия
         """
         turn_to = event.payload["set"] == BTN_ON
         if await self._users.set_user_mailing(
@@ -507,14 +543,15 @@ class VKNotifier(Notifier):
             text, keyboard = await self._make_mailing_choice(event.peer_id)
             text += MES.Mailin_second_quest
         else:
-            text = MES.Error
+            text = MES.User_Error.format(CMD_START[0])
             keyboard = None
         await event.edit_message(text, keyboard=keyboard)
 
     @except_log
     async def _mailing_edit_choice(self, event):
-        """event.peer_id
-        Обработка команды /mailing - запросить дальнейшие действия с рассылкой
+        """
+        Обработка команды CMD_MAILING, кнопка BTN_ML_TIME_EDIT, type BTN_ML_TYPE:
+        запросить дальнейшие действия с рассылкой
         """
         message = (
             await self._bot.api.request(
@@ -526,19 +563,16 @@ class VKNotifier(Notifier):
             )
         )["response"]["items"][0]
         text = message["text"][: message["text"].rindex("\n")]
-        text += MES.Mailing_time_first_quest.format(
-            MES.Mailing_time_next
-            if event.payload["type"] == BTN_ML_TOMORROW
-            else MES.Mailing_time_now
-        )
+        text += MES.Mailing_type_first_quest.format(BTN_ML_TYPE[event.payload["type"]])
+
         keyboard = Keyboard(inline=True)
-        user = await self._users.get_user_info(event.peer_id, VKNotifier.platform)
-        if user[event.payload["type"]] is None:
+        mailing = await self._users.get_user_mailings(event.peer_id, VKNotifier.platform)
+        if mailing[event.payload["type"]]["hour_utc"] is None:
             keyboard.add(
                 Callback(
                     MES.Btn_on_time,
                     payload={
-                        "cmd": BTN_ML_TIME_SET,
+                        "cmd": BTN_ML_DAY_SET,
                         "type": event.payload["type"],
                         "set": BTN_ON,
                     },
@@ -549,7 +583,7 @@ class VKNotifier(Notifier):
                 Callback(
                     MES.Btn_chn_time,
                     payload={
-                        "cmd": BTN_ML_TIME_SET,
+                        "cmd": BTN_ML_DAY_SET,
                         "type": event.payload["type"],
                         "set": BTN_ON,
                     },
@@ -568,21 +602,70 @@ class VKNotifier(Notifier):
             )
         keyboard.row()
         keyboard.add(Callback(MES.Btn_back, payload={"cmd": BTN_ML_TIME_BACK}))
+
         await event.edit_message(text, keyboard=keyboard)
 
     @except_log
     async def _mailing_return_to_start_choice(self, event):
         """
-        Обработка команды /mailing - вернуться к главному меню
+        Обработка команды CMD_MAILING, кнопки BTN_ML_TIME_BACK: вернуться к главному меню
         """
+        if self._user_inreract.get(event.peer_id):
+            self._user_inreract.pop(event.peer_id)
         text, keyboard = await self._make_mailing_choice(event.peer_id)
         text += MES.Mailin_first_quest
         await event.edit_message(text, keyboard=keyboard)
 
     @except_log
+    async def _mailing_day_select(self, event):
+        """
+        Обработка команды CMD_MAILING, кнопка BTN_ML_DAY_SET:
+        запросить и ожидать ввод вермя рассылки
+        """
+        message = (
+            await self._bot.api.request(
+                "messages.getByConversationMessageId",
+                {
+                    "peer_id": event.peer_id,
+                    "conversation_message_ids": event.conversation_message_id,
+                },
+            )
+        )["response"]["items"][0]
+        text = message["text"][: message["text"].rindex("\n")]
+        text += MES.Mailing_time_first_quest.format(BTN_ML_TYPE[event.payload["type"]])
+
+        keyboard = Keyboard(inline=True)
+        keyboard.add(
+            Callback(
+                MES.Btn_td_time,
+                payload={
+                    "cmd": BTN_ML_TIME_SET,
+                    "type": event.payload["type"],
+                    "set": BTN_ML_TODAY,
+                },
+            )
+        )
+        keyboard.row()
+        keyboard.add(
+            Callback(
+                MES.Btn_tm_time,
+                payload={
+                    "cmd": BTN_ML_TIME_SET,
+                    "type": event.payload["type"],
+                    "set": BTN_ML_TOMORROW,
+                },
+            )
+        )
+        keyboard.row()
+        keyboard.add(Callback(MES.Btn_back, payload={"cmd": BTN_ML_TIME_BACK}))
+
+        await event.edit_message(text, keyboard=keyboard)
+
+    @except_log
     async def _mailing_time_change(self, event):
         """
-        Обработка команды /mailing - запросить и ожидать ввод вермя рассылки
+        Обработка команды CMD_MAILING, кнопка BTN_ML_TIME_SET, set BTN_ML_DAY:
+        запросить и ожидать ввод вермя рассылки
         """
         message = (
             await self._bot.api.request(
@@ -595,45 +678,48 @@ class VKNotifier(Notifier):
         )["response"]["items"][0]
         text = message["text"][: message["text"].rindex("\n")]
         text += MES.Mailing_time_second_quest.format(
-            MES.Mailing_time_next
-            if event.payload["type"] == BTN_ML_TOMORROW
-            else MES.Mailing_time_now
+            BTN_ML_TYPE[event.payload["type"]], BTN_ML_DAY[event.payload["set"]]
         )
+
         keyboard = Keyboard(inline=True)
-        keyboard.add(Callback(MES.Btn_undo, payload={"cmd": BTN_CANCEL}))
+        keyboard.add(Callback(MES.Btn_back, payload={"cmd": BTN_ML_TIME_BACK}))
+
         # Запомнить пользователя
-        if event.payload["type"] == BTN_ML_TOMORROW:
-            change_type = 4
-        else:
-            change_type = 3
         self._user_inreract[event.peer_id] = {
-            "type": change_type,
+            "type": 3,
+            "content": event.payload["type"],
+            "day": event.payload["set"],
             "msg": event.conversation_message_id,
         }
+
         await event.edit_message(text, keyboard=keyboard)
 
     @except_log
     async def _mailing_off_change(self, event):
         """
-        Обработка команды /mailing - отключить рассылку и запросить дальнейшие действия
+        Обработка команды CMD_MAILING, кнопка BTN_ML_TIME_SET, set BTN_OFF, type BTN_ML_TYPE:
+        отключить рассылку и запросить дальнейшие действия
         """
         keyboard = None
-        if event.payload["type"] == BTN_ML_TOMORROW:
-            edit_func = self._users.set_user_tomorrow_time
-        else:
-            edit_func = self._users.set_user_today_time
-        if await edit_func(event.peer_id, VKNotifier.platform, None):
+        if await self._users.set_user_mailing_time(
+                event.peer_id,
+                VKNotifier.platform,
+                event.payload["type"],
+                None,
+                None
+        ):
             text, keyboard = await self._make_mailing_choice(event.peer_id)
             text += MES.Mailin_second_quest
         else:
-            text = MES.Error
+            text = MES.User_Error.format('/'+CMD_START)
             keyboard = None
         await event.edit_message(text, keyboard=keyboard)
 
     @except_log
     async def _editing_cancel_edit(self, event):
         """
-        Обработка команды /mailing и /timezone - ничего не менять
+        Обработка команды BTN_CANCEL:
+        ничего не менять, прекратить диалог
         """
         message = (
             await self._bot.api.request(
@@ -660,42 +746,46 @@ class VKNotifier(Notifier):
 
     @except_log
     async def _over_parse(self, message):
-            """
-            Обрабка всего прочего:
-            - Проверка на текстовый ввод для /timezone и /mailing;
-            - Все остальные случаи.
-            """
-            # Проверка на текстовый ввод для бота
-            user_id = message.peer_id
-            if type(self._user_inreract.get(user_id)) is dict:
-                # Проверка на команду /timezone - записать часовой пояс
+        """
+        Обрабка всего прочего:
+        - Проверка на текстовый ввод для /timezone и /mailing;
+        - Все остальные случаи.
+        """
+        # Проверка на текстовый ввод для бота
+        user_id = message.peer_id
+        if type(self._user_inreract.get(user_id)) is dict:
+            if self._user_inreract[user_id].get("type") in (1, 2, 3):
+                # Ввод часового пояса (командой или при старте)
                 if self._user_inreract[user_id]["type"] in (1, 2):
                     await self._timezone_parse(message, user_id)
+                    return
                 # Проверка на команду /mailing - записать время рассылки
-                elif self._user_inreract[user_id]["type"] in (3, 4):
+                elif self._user_inreract[user_id]["type"] == 3:
                     await self._mailing_parse(message, user_id)
+                    return
+            else:
+                self._user_inreract.pop(user_id)
+        # В личных чатах (не группах)
+        elif user_id < 2000000000:
+            # Ответ админа или обратная связь
+            admins = await self._users.get_admins(VKNotifier.platform)
+            if message.reply_message is not None and user_id in admins:
+                await self._handle_admin_reply(message, user_id)
                 return
-            # В личных чатах (не группах)
-            elif user_id < 2000000000:
-                # Ответ админа или обратная связь
-                admins = await self._users.get_admins(VKNotifier.platform)
-                if message.reply_message is not None and user_id in admins:
-                    await self._handle_admin_reply(message, user_id)
-                    return
-                # Обратная связь (любое текстовое сообщение)
-                if admins and message.text:
-                    await self._handle_feedback(message, user_id, admins)
-                    return
-                # Все остальные случаи
-                text = MES.Unknown
-                await message.reply(text)
+            # Обратная связь (любое текстовое сообщение)
+            if admins and message.text:
+                await self._handle_feedback(message, user_id, admins)
+                return
+            # Все остальные случаи
+            text = MES.Unknown
+            await message.reply(text)
 
     async def _timezone_parse(self, message, user_id):
-        # Распознать число со знаком и проврить вхождение в интервал
-        tz_num = parse_tz(message.text)
-        if tz_num is not None:
-            # Убрать кнопку отмены и очистить хранилище
-            if message.peer_id < 2000000000:
+        if user := await self._users.get_user_info(user_id, VKNotifier.platform):
+            # Распознать число со знаком и проврить вхождение в интервал
+            tz_num = parse_tz(message.text)
+            if tz_num is not None:
+                # Убрать кнопку отмены и очистить хранилище
                 prev_m = (
                     await self._bot.api.request(
                         "messages.getByConversationMessageId",
@@ -713,36 +803,46 @@ class VKNotifier(Notifier):
                     message_id=prev_m["id"],
                     keyboard=None,
                 )
-            inter_type = self._user_inreract[user_id]["type"]
-            self._user_inreract.pop(user_id)
-            # Привести ЧП к UTC из МСК и записать результаты в БД
-            timezone = tz_num + 3
-            res = await self._users.set_user_timezone(
-                user_id, VKNotifier.platform, timezone
-            )
-            user = await self._users.get_user_info(
-                user_id, VKNotifier.platform
-            )
-            if user is None:
-                await self._bot.send_message(user_id, MES.Error)
-            text = MES.TZ_finish
-            text += make_timezone_info(user)
-            await message.answer(text)
-            # При старте спросить про рассылку
-            if res and inter_type == 2:
-                text, keyboard = await self._make_mailing_choice(user_id)
-                text = MES.Secon_quest.format(
-                    "\N{ENVELOPE}" + CMD_MAILING, text
+                inter_type = self._user_inreract[user_id]["type"]
+                self._user_inreract.pop(user_id)
+
+                # Привести ЧП к UTC из МСК и записать результаты в БД
+                timezone = tz_num + 3
+                await self._users.set_user_timezone(
+                    user_id, VKNotifier.platform, timezone
                 )
-                await message.answer(text, keyboard=keyboard)
+
+                user = await self._users.get_user_info(
+                    user_id, VKNotifier.platform
+                )
+                text = MES.TZ_finish
+                text += make_timezone_info(user)
+                await message.answer(text)
+
+                # При старте спросить про рассылку
+                if inter_type == 2:
+                    text, keyboard = await self._make_mailing_choice(user_id)
+                    text = MES.Secon_quest.format(
+                        "\N{ENVELOPE}" + CMD_MAILING, text
+                    )
+                    await message.answer(text, keyboard=keyboard)
+            else:
+                text = MES.TZ_warning
+                await message.answer(text)
         else:
-            text = MES.TZ_warning
-            await message.answer(text)
+            self._user_inreract.pop(user_id)
+            await self._bot.api.messages.edit(
+                peer_id=user_id,
+                message=message.text,
+                conversation_message_id=self._user_inreract[user_id]["msg"],
+                keyboard=None,
+            )
+            await message.answer(user_id, MES.User_Error.format('/'+CMD_START))
 
     async def _mailing_parse(self, message, user_id):
-        time = parse_mailing_time(message.text)
-        if time is not None:
-            if message.peer_id < 2000000000:
+        if user := await self._users.get_user_info(user_id, VKNotifier.platform):
+            time = parse_mailing_time(message.text)
+            if time is not None:
                 prev_m = (
                     await self._bot.api.request(
                         "messages.getByConversationMessageId",
@@ -760,26 +860,36 @@ class VKNotifier(Notifier):
                     message_id=prev_m["id"],
                     keyboard=None,
                 )
-            if self._user_inreract[user_id]["type"] == 3:
-                edit_func = self._users.set_user_today_time
+                selected_type = self._user_inreract[user_id]["content"]
+                selected_day =  self._user_inreract[user_id]["day"]
+                self._user_inreract.pop(user_id)
+
+                # Привести Время к UTC и записать результаты в БД
+                time = (time - user["timezone"]) % 24
+                if await self._users.set_user_mailing_time(
+                    user_id,
+                    VKNotifier.platform,
+                    selected_type,
+                    selected_day,
+                    time
+                ):
+                    text, keyboard = await self._make_mailing_choice(user_id)
+                    text += MES.Mailin_second_quest
+                else:
+                    text, keyboard = (MES.Update_Error, None)
+                await message.answer(text, keyboard=keyboard)
             else:
-                edit_func = self._users.set_user_tomorrow_time
-            self._user_inreract.pop(user_id)
-            # Привести Время к UTC из ЧП пользователя
-            user = await self._users.get_user_info(
-                user_id, VKNotifier.platform
-            )
-            if user is None:
-                await self._bot.send_message(user_id, MES.Error)
-            time = (time - user["timezone"]) % 24
-            # Записать результаты в БД
-            await edit_func(user_id, VKNotifier.platform, time)
-            text, keyboard = await self._make_mailing_choice(user_id)
-            text += MES.Mailin_second_quest
-            await message.answer(text, keyboard=keyboard)
+                text = MES.Mailing_time_warning
+                await message.answer(text)
         else:
-            text = MES.Mailing_time_warning
-            await message.answer(text)
+            self._user_inreract.pop(user_id)
+            await self._bot.api.messages.edit(
+                peer_id=user_id,
+                message=message.text,
+                conversation_message_id=self._user_inreract[user_id]["msg"],
+                keyboard=None,
+            )
+            await message.answer(user_id, MES.User_Error.format('/'+CMD_START))
 
     async def _handle_admin_reply(self, message, user_id):
         """
@@ -850,7 +960,6 @@ class VKNotifier(Notifier):
         """
         Отправить сообщение с рассылкой
         """
-        
         # Получаем Слово на день и отправить сообщение
         limit_count = 0
         for user in users:
@@ -875,12 +984,12 @@ class VKNotifier(Notifier):
         """
         Опубликовать запись на стене
         """
-        if False:#len(text):
+        if len(text):
             # Получаем Слово на день и публикуем
             text = self._strip_text(text)
             await self._bot.api.wall.post(
                             message=text,
-                            from_group=1,
+                            from_group=True,
                             owner_id=self._group_id
                         )
             self._logger.debug('VK wall post OK')
@@ -903,11 +1012,12 @@ class VKNotifier(Notifier):
         text: str
         keyboard = None
         if user := await self._users.get_user_info(user_id, VKNotifier.platform):
+            mailing = await self._users.get_user_mailings(user_id, VKNotifier.platform)
             text = (
                 MES.Mailing_info
                 + make_timezone_info(user)
                 + "\n"
-                + make_mailing_info(user)
+                + make_mailing_info(user, mailing)
             )
             keyboard = Keyboard(inline=True)
             if user["mailing"] != 1:
@@ -917,15 +1027,22 @@ class VKNotifier(Notifier):
             else:
                 keyboard.add(
                     Callback(
-                        MES.Btn_td_time,
-                        payload={"cmd": BTN_ML_TIME_EDIT, "type": BTN_ML_TODAY},
+                        MES.Btn_sing_type,
+                        payload={"cmd": BTN_ML_TIME_EDIT, "type": BTN_ML_TYPE_SIGN},
                     )
                 )
                 keyboard.row()
                 keyboard.add(
                     Callback(
-                        MES.Btn_tm_time,
-                        payload={"cmd": BTN_ML_TIME_EDIT, "type": BTN_ML_TOMORROW},
+                        MES.Btn_saint_type,
+                        payload={"cmd": BTN_ML_TIME_EDIT, "type": BTN_ML_TYPE_HOLY},
+                    )
+                )
+                keyboard.row()
+                keyboard.add(
+                    Callback(
+                        MES.Btn_civil_type,
+                        payload={"cmd": BTN_ML_TIME_EDIT, "type": BTN_ML_TYPE_CIVIL},
                     )
                 )
                 keyboard.row()
@@ -935,7 +1052,7 @@ class VKNotifier(Notifier):
             keyboard.row()
             keyboard.add(Callback(MES.Btn_nothing, payload={"cmd": BTN_CANCEL}))
         else:
-            text = MES.Error
+            text = MES.User_Error.format(CMD_START[0])
         return text, keyboard
 
     def _strip_text(self, text: str) -> str:

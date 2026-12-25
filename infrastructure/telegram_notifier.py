@@ -2,7 +2,7 @@
 #Учесть, что может быть 2 рассылки пользователям и создать общую очередь limit_count
 
 import re
-from asyncio import sleep
+from asyncio import TimeoutError, sleep
 from logging import Logger
 
 from aiohttp import ClientError as aiohttpErrors
@@ -10,11 +10,10 @@ from telebot.async_telebot import AsyncTeleBot
 from telebot.asyncio_helper import ApiTelegramException
 from telebot.types import InlineKeyboardButton, InlineKeyboardMarkup
 
+import domain.constants as CONST
 import domain.messages as MES
 from application.answer_query import AnswerQuery
 from domain.models import (
-    Days,
-    PlatformType,
     hours_ending,
     make_mailing_info,
     make_timezone_info,
@@ -31,29 +30,45 @@ CMD_STAT = "stat"
 CMD_TO_ALL = "toall: "
 CMD_TO_CHANNEL = "tochannel: "
 CMD_CHANNEL = "channel"
-CMD_CHANNEL_TIMEZONE = " zone "
-CMD_CHANNEL_TODAY = " today "
-CMD_CHANNEL_TOMORROW = " tomorrow "
+CMD_CHANNEL_TIMEZONE = "zone"
+CMD_CHANNEL_SIGN = CONST.CONTENT_SIGN
+CMD_CHANNEL_HOLY = CONST.CONTENT_HOLY
+CMD_CHANNEL_CIVIL = CONST.CONTENT_CIVIL
+CMD_CHANNEL_TYPE = (CMD_CHANNEL_SIGN, CMD_CHANNEL_HOLY, CMD_CHANNEL_CIVIL)
+CMD_CHANNEL_TODAY = CONST.DAY_TODAY
+CMD_CHANNEL_TOMORROW = CONST.DAY_TOMORROW
+CMD_CHANNEL_DAY = (CMD_CHANNEL_TODAY, CMD_CHANNEL_TOMORROW)
+CMD_CHANNEL_STOP = "stop"
 CMD_TODAY = "today"
 CMD_TOMORROW = "tomorrow"
 CMD_YESTERDAY = "yesterday"
 CMD_TIMEZONE = "timezone"
 CMD_MAILING = "mailing"
 BTN_CANCEL = "editing_cancel"
-BTN_SIGN = "sign_"
-BTN_HOLY = "holy_"
 BTN_TZ_CHANGE = f"{CMD_TIMEZONE}_change"
 BTN_ML_TIME_BACK = f"{CMD_MAILING}_back"
 BTN_ML_TURN_TO = f"{CMD_MAILING}_turn_"
 BTN_ML_TIME_EDIT = f"{CMD_MAILING}_edit_"
-BTN_ML_TODAY = "today"
-BTN_ML_TOMORROW = "tomorrow"
+BTN_ML_TYPE_SIGN = CONST.CONTENT_SIGN
+BTN_ML_TYPE_HOLY = CONST.CONTENT_HOLY
+BTN_ML_TYPE_CIVIL = CONST.CONTENT_CIVIL
+BTN_ML_TYPE = {
+    BTN_ML_TYPE_SIGN: MES.Mailing_type_sign,
+    BTN_ML_TYPE_HOLY: MES.Mailing_type_holy,
+    BTN_ML_TYPE_CIVIL: MES.Mailing_type_civil, 
+}
+BTN_ML_TODAY = CONST.DAY_TODAY + "_"
+BTN_ML_TOMORROW = CONST.DAY_TOMORROW + "_"
+BTN_ML_DAY = {
+    BTN_ML_TODAY: MES.Mailing_time_now,
+    BTN_ML_TOMORROW: MES.Mailing_time_next,
+}
 BTN_ML_TIME_SET = f"{CMD_MAILING}_time_"
 BTN_ON = "on_"
 BTN_OFF = "off_"
 
 class TGNotifier(Notifier):
-    platform = PlatformType.TG.value
+    platform = CONST.PlatformType.TG.value
 
     def __init__(
             self,
@@ -79,14 +94,11 @@ class TGNotifier(Notifier):
         ) (self._send_from_admin_to_all)
         self._bot.message_handler(
             func=lambda m: m.text.startswith(CMD_CHANNEL), chat_types=["private"]
-        ) (self._wall_edit)
+        ) (self._channel_edit)
         self._bot.message_handler(
             func=lambda m: m.text.startswith(CMD_TO_CHANNEL), chat_types=["private"]
         ) (self._post_from_admin_to_channel)
         self._bot.message_handler(commands=[CMD_TODAY, CMD_TOMORROW, CMD_YESTERDAY]) (self._slovo_reply_commands)
-        # self._bot.callback_query_handler(
-        #     func=lambda call: call.data[:5] in (BTN_SIGN, BTN_HOLY)
-        # ) (self._slovo_send_by_request)
         self._bot.message_handler(commands=[CMD_TIMEZONE]) (self._timezone_start_choice)
         self._bot.callback_query_handler(func=lambda call: call.data == BTN_TZ_CHANGE)(self._timezone_change)
         self._bot.message_handler(commands=[CMD_MAILING]) (self._mailing_start_choice)
@@ -101,6 +113,10 @@ class TGNotifier(Notifier):
         ) (self._mailing_edit_choice)
         self._bot.callback_query_handler(
             func=lambda call: call.data[:16] == f"{BTN_ML_TIME_SET}{BTN_ON}"
+        ) (self._mailing_day_select)
+        self._bot.callback_query_handler(
+            func=lambda call: 
+                call.data[:17] in (f"{BTN_ML_TIME_SET}{BTN_ML_TODAY}", f"{BTN_ML_TIME_SET}{BTN_ML_TOMORROW}")
         ) (self._mailing_time_change)
         self._bot.callback_query_handler(
             func=lambda call: call.data[:17] == f"{BTN_ML_TIME_SET}{BTN_OFF}"
@@ -111,7 +127,7 @@ class TGNotifier(Notifier):
     @except_log
     async def _welcome_send(self, message):
         """
-        Начало работы с ботом: оповещение и опрос
+        Начало работы с ботом, команда CMD_START: оповещение и опрос
         """
         self._logger.info(f"New Telegram user {message.chat.id}")
         if await self._users.add_user(message.chat.id, TGNotifier.platform):
@@ -138,14 +154,17 @@ class TGNotifier(Notifier):
             user = await self._users.get_user_info(
                 message.chat.id, TGNotifier.platform
             )
+            mailing = await self._users.get_user_mailings(
+                message.chat.id, TGNotifier.platform
+            )
             text = MES.Already + "\n" + make_timezone_info(user)
-            text += "\n" + make_mailing_info(user)
+            text += "\n" + make_mailing_info(user, mailing)
             await self._bot.send_message(message.chat.id, text)
 
     @except_log
     async def _help_send(self, message):
         """
-        Подсказка - вывод доступных команд
+        Подсказка, команда CMD_HELP: вывод доступных команд
         """
         await self._bot.send_message(
             message.chat.id,
@@ -164,15 +183,16 @@ class TGNotifier(Notifier):
                     MES.Admin_help.format(
                     "/"+CMD_STAT, CMD_TO_ALL, CMD_TO_CHANNEL
                 ) + '\n\n' + MES.Post_help.format(
-                    CMD_CHANNEL, CMD_CHANNEL_TIMEZONE, 
-                    CMD_CHANNEL_TODAY, CMD_CHANNEL_TOMORROW
+                    CMD_CHANNEL, CMD_CHANNEL_TIMEZONE, CMD_CHANNEL_HOLY,
+                    CMD_CHANNEL_SIGN, CMD_CHANNEL_CIVIL, CMD_CHANNEL_TODAY,
+                    CMD_CHANNEL_TOMORROW, CMD_CHANNEL_STOP
                 )
             )
 
     @except_log
     async def _stat_send(self, message):
         """
-        Статистика по боту
+        обработка команды CMD_STAT: статистика по боту
         """
         text = MES.Unknown
         # Только если пользователь существует и администратор
@@ -197,7 +217,7 @@ class TGNotifier(Notifier):
     @except_log
     async def _send_from_admin_to_all(self, message):
         """
-        Статистика по боту
+        Обработка команды CMD_TO_ALL: рассылка всем пользователям в БД
         """
         text = MES.Unknown
         # Только если пользователь существует и администратор
@@ -236,122 +256,121 @@ class TGNotifier(Notifier):
         await self._bot.reply_to(message, text)
 
     @except_log
-    async def _wall_edit(self, message):
+    async def _channel_edit(self, message):
         """
-        Управление публикациями на стене
+        обработка команды CMD_CHANNEL: управление публикациями на стене
         """
         text = MES.Unknown
         # Только если пользователь существует и администратор
         if (user := await self._users.get_user_info(
             message.chat.id, TGNotifier.platform
         )) and user["admin"] == True:
-            subcmd = message.text.removeprefix(CMD_CHANNEL)
+            subcmds = message.text.removeprefix(CMD_CHANNEL).split()
             wall = await self._users.get_channel_info(TGNotifier.platform)
             if wall is None:
                 await self._bot.reply_to(message, MES.Wall_Error)
                 return
-            if subcmd == '':
+            if len(subcmds) == 0:
                 # Только запрос - вернуть настройки
-                tz = wall["timezone"]-3
-                if tz < 0:
-                    tz_suf = f"{tz}."
-                elif tz > 0:
-                    tz_suf = f"+{tz}."
-                else:
-                    tz_suf = "."
-                text = MES.Post_tz.format(tz_suf)
-                if wall["today"] is not None:
-                    time = (wall["today"] + wall["timezone"]) % 24
-                    td_suf = MES.Mailing_info_time_on.format(
-                        time,
-                        hours_ending(time)
-                    )
-                else:
-                    td_suf = MES.Mailing_info_time_off
-                text += "\n" + MES.Post_today.format(td_suf)
-                if wall["tomorrow"] is not None:
-                    time = (wall["tomorrow"] + wall["timezone"]) % 24
-                    tm_suf = MES.Mailing_info_time_on.format(
-                        time,
-                        hours_ending(time)
-                    )
-                else:
-                    tm_suf = MES.Mailing_info_time_off
-                text += "\n" + MES.Post_tomorrow.format(tm_suf)
-            elif subcmd.startswith(CMD_CHANNEL_TIMEZONE):
+                text = await self._channel_edit_show(wall)
+            elif subcmds[0] == CMD_CHANNEL_TIMEZONE:
                 # Редактирование часового пояса
-                val = subcmd.removeprefix(CMD_CHANNEL_TIMEZONE)
-                tz = parse_tz(val)
-                if tz is None:
-                    text = MES.Post_tz_error.format(val)
+                if len(subcmds) == 2:
+                    text = await self._channel_edit_timezone(subcmds[1])
                 else:
-                    timezone = tz + 3
-                    await self._users.set_channel_timezone(
-                        TGNotifier.platform,
-                        timezone
-                    )
-                    if tz < 0:
-                        tz_suf = f"{tz}."
-                    if tz > 0:
-                        tz_suf = f"+{tz}."
-                    else:
-                        tz_suf = "."
-                    text = MES.Post_tz.format(tz_suf)
-            elif subcmd.startswith(CMD_CHANNEL_TODAY):
-                # Редактирование публикации святых на сегодня
-                val = subcmd.removeprefix(CMD_CHANNEL_TODAY)
-                time = parse_mailing_time(val)
-                if time is None:
-                    db_time = time
+                    text = MES.Post_tz_form_error.format(len(subcmds), ' '.join(subcmds))
+            elif subcmds[0] in CMD_CHANNEL_TYPE:
+                # Редактирование времени публикации
+                if (len(subcmds) == 2 and subcmds[1] == CMD_CHANNEL_STOP) or \
+                (len(subcmds) == 3 and subcmds[1] in CMD_CHANNEL_DAY):
+                    text = await self._channel_edit_mailing(wall, subcmds)
                 else:
-                    db_time = (time - wall["timezone"]) % 24
-                await self._users.set_channel_today_time(
-                    TGNotifier.platform,
-                    db_time
-                )
-                if time is not None:
-                    td_suf = MES.Mailing_info_time_on.format(
-                        time,
-                        hours_ending(time)
-                    )
-                else:
-                    td_suf = MES.Mailing_info_time_off
-                text = MES.Post_today.format(td_suf)
-            elif subcmd.startswith(CMD_CHANNEL_TOMORROW):
-                # Редактирование публикации святых на сегодня
-                val = subcmd.removeprefix(CMD_CHANNEL_TOMORROW)
-                time = parse_mailing_time(val)
-                if time is None:
-                    db_time = time
-                else:
-                    db_time = (time - wall["timezone"]) % 24
-                await self._users.set_channel_tomorrow_time(
-                    TGNotifier.platform,
-                    db_time
-                )
-                if time is not None:
-                    tm_suf = MES.Mailing_info_time_on.format(
-                        time,
-                        hours_ending(time)
-                    )
-                else:
-                    tm_suf = MES.Mailing_info_time_off
-                text = MES.Post_tomorrow.format(tm_suf)
+                    text = MES.Post_mail_form_error.format(len(subcmds), ' '.join(subcmds))
             else:
                 # Ошибка распознавания
                 text = (
-                    MES.Post_parse_error.format(subcmd) + '\n\n' + 
+                    MES.Post_parse_error.format(' '.join(subcmds)) + '\n\n' + 
                     MES.Post_help.format(
-                        CMD_CHANNEL, CMD_CHANNEL_TIMEZONE, 
-                        CMD_CHANNEL_TODAY, CMD_CHANNEL_TOMORROW
+                        CMD_CHANNEL, CMD_CHANNEL_TIMEZONE, CMD_CHANNEL_HOLY,
+                        CMD_CHANNEL_SIGN, CMD_CHANNEL_CIVIL, CMD_CHANNEL_TODAY,
+                        CMD_CHANNEL_TOMORROW, CMD_CHANNEL_STOP
                     )
                 )
         await self._bot.reply_to(message, text)
 
+    async def _channel_edit_show(self, wall_info: dict) -> str:
+        tz = wall_info["timezone"]-3
+        tz_suf = ""
+        if tz < 0:
+            tz_suf = f"{tz}"
+        elif tz > 0:
+            tz_suf = f"+{tz}"
+        text = MES.Post_tz.format(tz_suf)
+        mailing = await self._users.get_channel_mailings(TGNotifier.platform)
+        mail_inf = ""
+        for m in mailing.values():
+            if m["hour_utc"] is not None:
+                time = (m["hour_utc"] + wall_info["timezone"]) % 24
+                mail_inf += MES.Mailing_info_time_on.format(
+                    m["content_type"],
+                    m["day_type"],
+                    time,
+                    hours_ending(time)
+                )
+            else:
+                mail_inf += MES.Mailing_info_time_off.format(m["content_type"])
+        text += '\n' + MES.Post_mailing.format(mail_inf)
+        return text
+
+    async def _channel_edit_timezone(self, value: str) -> str:
+        tz = parse_tz(value)
+        if tz is None:
+            return MES.Post_tz_val_error.format(value)
+        timezone = tz + 3
+        await self._users.set_channel_timezone(
+            TGNotifier.platform,
+            timezone
+        )
+        tz_suf = ""
+        if tz < 0:
+            tz_suf = f"{tz}"
+        elif tz > 0:
+            tz_suf = f"+{tz}"
+        return MES.Post_tz.format(tz_suf)
+
+    async def _channel_edit_mailing(self, wall_info: dict, cmd_list: list):
+        if cmd_list[1] == CMD_CHANNEL_STOP:
+            day = None
+            db_time = None
+        else:
+            day = cmd_list[1]
+            time = parse_mailing_time(cmd_list[2])
+            if time is None:
+                return MES.Post_mail_val_error.format(cmd_list[2])
+            
+        await self._users.set_channel_mailing_time(
+            TGNotifier.platform,
+            cmd_list[0], day, db_time
+        )
+        mailing = await self._users.get_channel_mailings(TGNotifier.platform)
+        mail_inf = ""
+        for m in mailing.values():
+            if m["hour_utc"] is not None:
+                time = (m["hour_utc"] + wall_info["timezone"]) % 24
+                mail_inf += MES.Mailing_info_time_on.format(
+                    m["content_type"],
+                    m["day_type"],
+                    time,
+                    hours_ending(time)
+                )
+            else:
+                mail_inf += MES.Mailing_info_time_off.format(m["content_type"])
+        return MES.Post_mailing.format(mail_inf)
+
     @except_log
     async def _post_from_admin_to_channel(self, message):
         """
-        Управление публикациями на стене
+        Обработка команды CMD_TO_CHANNEL: опубликовать текст в канале
         """
         text = MES.Unknown
         # Только если пользователь существует и администратор
@@ -372,9 +391,8 @@ class TGNotifier(Notifier):
     @except_log
     async def _slovo_reply_commands(self, message):
         """
-        Обработка команд /today, /tomorrow, /yesterday - показать кнопки
+        Обработка команд CMD_TODAY, CMD_TOMORROW, CMD_YESTERDAY: показать информацию о дне
         """
-        text = MES.Day_quest
         cmd = message.text.split("@")[0]
         # Получаем часовой пояс пользователя
         user = await self._users.get_user_info(message.chat.id, TGNotifier.platform)
@@ -382,24 +400,29 @@ class TGNotifier(Notifier):
             user = {"timezone": 0}
         # Получаем запрашиваемый день
         if cmd.endswith(CMD_YESTERDAY):
-            day = Days.YESTERDAY
+            day = CONST.Days.YESTERDAY
         elif cmd.endswith(CMD_TOMORROW):
-            day = Days.TOMMOROW
+            day = CONST.Days.TOMMOROW
         else:
-            day = Days.TODAY
+            day = CONST.Days.TODAY
         text = await self._answer_query.execute(user, day)
         parse = "Markdown"
-        # Отредактировать сообщение
-        # await self._bot.edit_message_text(
-        #     text, message.chat.id, message_id=message.message_id, parse_mode=parse
-        # )
-        await self._bot.send_message(message.chat.id, text, parse_mode=parse)
+        # Отправить сообщение
+        for attempt in range(3):
+            try:
+                await self._bot.send_message(message.chat.id, text, parse_mode=parse)
+                break
+            except (aiohttpErrors, TimeoutError, ConnectionResetError) as e:
+                if attempt == 2:
+                    self._logger.error(f'Failed to send after 3 attempts: {e}')
+                else:
+                    await sleep(2 ** attempt)  # 1, 2, 4
         self._logger.debug(f"Send Slovo for request of TG user {message.chat.id}")
 
     @except_log
     async def _timezone_start_choice(self, message):
         """
-        Обработка команды /timezone - спросить, что делаем
+        Обработка команды CMD_TIMEZONE: спросить, что делаем
         """
         keyboard = None
         if user := await self._users.get_user_info(
@@ -418,13 +441,14 @@ class TGNotifier(Notifier):
             )
             keyboard.add(*button_list)
         else:
-            text = MES.Error
+            text = MES.User_Error.format('/'+CMD_START)
+
         await self._bot.send_message(message.chat.id, text, reply_markup=keyboard)
 
     @except_log
     async def _timezone_change(self, call):
         """
-        Обработка команды /timezone - запросить и ожидать ввод
+        Обработка команды CMD_TIMEZONE, кнопка BTN_TZ_CHANGE: запросить и ожидать ввод
         """
         message = call.message
         text = message.text[: message.text.rindex("\n")]
@@ -448,7 +472,7 @@ class TGNotifier(Notifier):
     @except_log
     async def _mailing_start_choice(self, message):
         """
-        Обработка команды /mailing - спросить, что делаем
+        Обработка команды CMD_MAILING: спросить, что делаем
         """
         text, keyboard = await self._make_mailing_choice(message.chat.id)
         if keyboard:
@@ -458,9 +482,12 @@ class TGNotifier(Notifier):
     @except_log
     async def _mailing_return_to_start_choice(self, call):
         """
-        Обработка команды /mailing - вернуться к главному меню
+        Обработка команды CMD_MAILING, кнопки BTN_ML_TIME_BACK:
+        вернуться к главному меню
         """
         message = call.message
+        if self._user_inreract.get(message.chat.id):
+            self._user_inreract.pop(message.chat.id)
         text, keyboard = await self._make_mailing_choice(message.chat.id)
         text += MES.Mailin_first_quest
         await self._bot.edit_message_text(
@@ -473,7 +500,8 @@ class TGNotifier(Notifier):
     @except_log
     async def _mailing_turn(self, call):
         """
-        Обработка команды /mailing - переключить и запросить дальнейшие действия
+        Обработка команды CMD_MAILING, кнопки BTN_ML_TURN_TO + (BTN_ON/BTN_OFF):
+        переключить всю рассылку и запросить дальнейшие действия
         """
         message = call.message
         turn_to = bool(call.data.endswith(BTN_ON))
@@ -483,8 +511,9 @@ class TGNotifier(Notifier):
             text, keyboard = await self._make_mailing_choice(message.chat.id)
             text += MES.Mailin_second_quest
         else:
-            text = MES.Error
+            text = MES.User_Error.format('/'+CMD_START)
             keyboard = None
+
         await self._bot.edit_message_text(
             text,
             message.chat.id,
@@ -495,42 +524,93 @@ class TGNotifier(Notifier):
     @except_log
     async def _mailing_edit_choice(self, call):
         """
-        Обработка команды /mailing - запросить дальнейшие действия с рассылкой
+        Обработка команды CMD_MAILING, кнопка BTN_ML_TIME_EDIT + BTN_ML_TYPE:
+        запросить дальнейшие действия с рассылкой
         """
         message = call.message
+        selected_type = call.data[13:]
+        if selected_type not in BTN_ML_TYPE:
+            await self._bot.edit_message_reply_markup(
+                message.chat.id, message.message_id,
+                reply_markup=None,
+            )
+            await self._bot.send_message(message.chat.id, MES.Error)
+            return
         text = message.text[: message.text.rindex("\n")]
-        text += MES.Mailing_time_first_quest.format(
-            MES.Mailing_time_next
-            if call.data[13:] == BTN_ML_TOMORROW
-            else MES.Mailing_time_now
-        )
+        text += MES.Mailing_type_first_quest.format(BTN_ML_TYPE[selected_type])
+
         keyboard = InlineKeyboardMarkup(row_width=1)
         button_list = []
-        user = await self._users.get_user_info(message.chat.id, TGNotifier.platform)
-        if user[call.data[13:]] is None:
+        mailing = await self._users.get_user_mailings(message.chat.id, TGNotifier.platform)
+        if mailing[selected_type]["hour_utc"] is None:
             button_list.append(
                 InlineKeyboardButton(
                     text=MES.Btn_on_time,
-                    callback_data=f"{BTN_ML_TIME_SET}{BTN_ON}{call.data[13:]}",
+                    callback_data=f"{BTN_ML_TIME_SET}{BTN_ON}{selected_type}",
                 )
             )
         else:
             button_list.append(
                 InlineKeyboardButton(
                     text=MES.Btn_chn_time,
-                    callback_data=f"{BTN_ML_TIME_SET}{BTN_ON}{call.data[13:]}",
+                    callback_data=f"{BTN_ML_TIME_SET}{BTN_ON}{selected_type}",
                 )
             )
             button_list.append(
                 InlineKeyboardButton(
                     text=MES.Btn_off_time,
-                    callback_data=f"{BTN_ML_TIME_SET}{BTN_OFF}{call.data[13:]}",
+                    callback_data=f"{BTN_ML_TIME_SET}{BTN_OFF}{selected_type}",
                 )
             )
         button_list.append(
             InlineKeyboardButton(text=MES.Btn_back, callback_data=BTN_ML_TIME_BACK)
         )
         keyboard.add(*button_list)
+
+        await self._bot.edit_message_text(
+            text,
+            message.chat.id,
+            message_id=message.message_id,
+            reply_markup=keyboard,
+        )
+
+    @except_log
+    async def _mailing_day_select(self, call):
+        """
+        Обработка команды CMD_MAILING, кнопка BTN_ML_TIME_SET + BTN_ON + BTN_ML_TYPE:
+        запросить и ожидать ввод вермя рассылки
+        """
+        message = call.message
+        selected_type = call.data[16:]
+        if selected_type not in BTN_ML_TYPE:
+            await self._bot.edit_message_reply_markup(
+                message.chat.id, message.message_id,
+                reply_markup=None,
+            )
+            await self._bot.send_message(message.chat.id, MES.Error)
+            return
+        text = message.text[: message.text.rindex("\n")]
+        text += MES.Mailing_time_first_quest.format(BTN_ML_TYPE[selected_type])
+
+        keyboard = InlineKeyboardMarkup(row_width=1)
+        button_list = []
+        button_list.append(
+            InlineKeyboardButton(
+                text=MES.Btn_td_time,
+                callback_data=f"{BTN_ML_TIME_SET}{BTN_ML_TODAY}{selected_type}",
+            )
+        )
+        button_list.append(
+            InlineKeyboardButton(
+                text=MES.Btn_tm_time,
+                callback_data=f"{BTN_ML_TIME_SET}{BTN_ML_TOMORROW}{selected_type}",
+            )
+        )
+        button_list.append(
+            InlineKeyboardButton(text=MES.Btn_back, callback_data=BTN_ML_TIME_BACK)
+        )
+        keyboard.add(*button_list)
+
         await self._bot.edit_message_text(
             text,
             message.chat.id,
@@ -541,28 +621,38 @@ class TGNotifier(Notifier):
     @except_log
     async def _mailing_time_change(self, call):
         """
-        Обработка команды /mailing - запросить и ожидать ввод вермя рассылки
+        Обработка команды CMD_MAILING, кнопка BTN_ML_TIME_SET +  
+            (BTN_ML_TODAY/BTN_ML_TOMORROW) + BTN_ML_TYPE
+        запросить и ожидать ввод вермя рассылки
         """
         message = call.message
+        selected_type = call.data[17:]
+        selected_day = call.data[13:17]
+        if selected_type not in BTN_ML_TYPE or selected_day not in BTN_ML_DAY:
+            await self._bot.edit_message_reply_markup(
+                message.chat.id, message.message_id,
+                reply_markup=None,
+            )
+            await self._bot.send_message(message.chat.id, MES.Error)
+            return
         text = message.text[: message.text.rindex("\n")]
         text += MES.Mailing_time_second_quest.format(
-            MES.Mailing_time_next
-            if call.data[16:] == BTN_ML_TOMORROW
-            else MES.Mailing_time_now
+            BTN_ML_TYPE[selected_type], BTN_ML_DAY[selected_day]
         )
+
         keyboard = InlineKeyboardMarkup(row_width=1)
         keyboard.add(
-            InlineKeyboardButton(text=MES.Btn_undo, callback_data=BTN_CANCEL)
+            InlineKeyboardButton(text=MES.Btn_back, callback_data=BTN_ML_TIME_BACK)
         )
+
         # Запомнить пользователя
-        if call.data[16:] == BTN_ML_TOMORROW:
-            change_type = 4
-        else:
-            change_type = 3
         self._user_inreract[message.chat.id] = {
-            "type": change_type,
+            "type": 3,
+            "content": selected_type,
+            "day": selected_day[:-1],
             "msg": message.message_id,
         }
+
         await self._bot.edit_message_text(
             text,
             message.chat.id,
@@ -573,31 +663,57 @@ class TGNotifier(Notifier):
     @except_log
     async def _mailing_off_change(self, call):
         """
-        Обработка команды /mailing - отключить рассылку и запросить дальнейшие действия
+        Обработка команды CMD_MAILING, кнопка BTN_ML_TIME_SET + BTN_OFF + BTN_ML_TYPE:
+        отключить рассылку и запросить дальнейшие действия
         """
         message = call.message
+        if await self._users.get_user_info(message.chat.id, TGNotifier.platform) is None:
+            await self._bot.edit_message_reply_markup(
+                message.chat.id, message.message_id, None
+            )
+            await self._bot.send_message(
+                message.chat.id, MES.User_Error.format('/'+CMD_START)
+            )
+            return
+
+        selected_type = call.data[17:]
+        if selected_type not in BTN_ML_TYPE:
+            await self._bot.edit_message_reply_markup(
+                message.chat.id, message.message_id,
+                reply_markup=None,
+            )
+            await self._bot.send_message(message.chat.id, MES.Error)
+            return
         keyboard = None
-        if call.data.endswith(BTN_ML_TOMORROW):
-            edit_func = self._users.set_user_tomorrow_time
-        else:
-            edit_func = self._users.set_user_today_time
-        if await edit_func(message.chat.id, TGNotifier.platform, None):
+
+        if await self._users.set_user_mailing_time(
+            message.chat.id,
+            TGNotifier.platform,
+            selected_type,
+            None,
+            None
+        ):
             text, keyboard = await self._make_mailing_choice(message.chat.id)
             text += MES.Mailin_second_quest
+            await self._bot.edit_message_text(
+                text,
+                message.chat.id,
+                message_id=message.message_id,
+                reply_markup=keyboard,
+            )
         else:
-            text = MES.Error
-            keyboard = None
-        await self._bot.edit_message_text(
-            text,
-            message.chat.id,
-            message_id=message.message_id,
-            reply_markup=keyboard,
-        )
+            await self._bot.edit_message_reply_markup(
+                message.chat.id, message.message_id, None
+            )
+            await self._bot.send_message(
+                message.chat.id, MES.User_Error.format('/'+CMD_START)
+            )
 
     @except_log
     async def _editing_cancel_edit(self, call):
         """
-        Обработка команды /mailing и /timezone - ничего не менять
+        Обработка кнопки BTN_CANCEL:
+        ничего не менять, прекратить диалог
         """
         message = call.message
         if type(self._user_inreract.get(message.chat.id)) is dict:
@@ -622,25 +738,29 @@ class TGNotifier(Notifier):
     async def _over_parse(self, message):
         """
         Обрабка всего прочего:
-        - Проверка на текстовый ввод для /timezone и /mailing;
+        - Проверка на текстовый ввод для CMD_MAILING или BTN_TZ_CHANGE;
         - Все остальные случаи.
         """
         # Проверка на текстовый ввод для бота
         user_id = message.chat.id
         if type(self._user_inreract.get(user_id)) is dict:
-            # Проверка на команду /timezone - записать часовой пояс
-            if self._user_inreract[user_id]["type"] in (1, 2):
-                await self._timezone_parse(message, user_id)
-            # Проверка на команду /mailing - записать время рассылки
-            elif self._user_inreract[user_id]["type"] in (3, 4):
-                await self._mailing_parse(message, user_id)
-            return
+            if self._user_inreract[user_id].get("type") in (1, 2, 3):
+                # Ввод часового пояса (командой или при старте)
+                if self._user_inreract[user_id]["type"] in (1, 2):
+                    await self._timezone_parse(message, user_id)
+                    return
+                # Ввод времени рассылки
+                elif self._user_inreract[user_id]["type"] == 3:
+                    await self._mailing_parse(message, user_id)
+                    return
+            else:
+                self._user_inreract.pop(user_id)
         # В личных чатах
         if user_id > 0:
             # Ответ админа или обратная связь
             admins = await self._users.get_admins(TGNotifier.platform)
             if message.reply_to_message is not None and user_id in admins:
-                await self._handle_admin_reply(message, user_id)
+                await self._handle_admin_reply(message)
                 return
             # Обратная связь (любое текстовое сообщение)
             if admins and message.text:
@@ -651,69 +771,86 @@ class TGNotifier(Notifier):
             await self._bot.reply_to(message, text)
 
     async def _timezone_parse(self, message, user_id):
-        # Распознать число со знаком и проврить вхождение в интервал
-        tz_num = parse_tz(message.text)
-        if tz_num is not None:
-            # Убрать кнопку отмены и очистить хранилище
+        if user := await self._users.get_user_info(user_id, TGNotifier.platform):
+            # Распознать число со знаком и проврить вхождение в интервал
+            tz_num = parse_tz(message.text)
+            if tz_num is not None:
+                # Убрать кнопку отмены и очистить хранилище
+                await self._bot.edit_message_reply_markup(
+                    user_id, self._user_inreract[user_id]["msg"], None
+                )
+                inter_type = self._user_inreract[user_id]["type"]
+                self._user_inreract.pop(user_id)
+                # Привести ЧП к UTC из МСК и записать результаты в БД
+                timezone = tz_num + 3
+                await self._users.set_user_timezone(
+                    user_id, TGNotifier.platform, timezone
+                )
+                user = await self._users.get_user_info(
+                    user_id, TGNotifier.platform
+                )
+                text = MES.TZ_finish
+                text += make_timezone_info(user)
+                await self._bot.send_message(user_id, text)
+                # При старте спросить про рассылку
+                if inter_type == 2:
+                    text, keyboard = await self._make_mailing_choice(user_id)
+                    text = MES.Secon_quest.format(f"/{CMD_MAILING}", text)
+                    await self._bot.send_message(
+                        user_id, text, reply_markup=keyboard
+                    )
+            else:
+                text = MES.TZ_warning
+                await self._bot.send_message(user_id, text)
+        else:
+            self._user_inreract.pop(user_id)
             await self._bot.edit_message_reply_markup(
                 user_id, self._user_inreract[user_id]["msg"], None
             )
-            inter_type = self._user_inreract[user_id]["type"]
-            self._user_inreract.pop(user_id)
-            # Привести ЧП к UTC из МСК и записать результаты в БД
-            timezone = tz_num + 3
-            res = await self._users.set_user_timezone(
-                user_id, TGNotifier.platform, timezone
+            await self._bot.send_message(
+                user_id, MES.User_Error.format('/'+CMD_START)
             )
-            user = await self._users.get_user_info(
-                user_id, TGNotifier.platform
-            )
-            if user is None:
-                await self._bot.send_message(user_id, MES.Error)
-            text = MES.TZ_finish
-            text += make_timezone_info(user)
-            await self._bot.send_message(user_id, text)
-            # При старте спросить про рассылку
-            if res and inter_type == 2:
-                text, keyboard = await self._make_mailing_choice(user_id)
-                text = MES.Secon_quest.format(f"/{CMD_MAILING}", text)
+
+    async def _mailing_parse(self, message, user_id):
+        if user := await self._users.get_user_info(user_id, TGNotifier.platform):
+            time = parse_mailing_time(message.text)
+            if time is not None:
+                await self._bot.edit_message_reply_markup(
+                    user_id, self._user_inreract[user_id]["msg"], None
+                )
+                selected_type = self._user_inreract[user_id]["content"]
+                selected_day =  self._user_inreract[user_id]["day"]
+                self._user_inreract.pop(user_id)
+
+                # Привести Время к UTC и записать результаты в БД
+                time = (time - user["timezone"]) % 24
+                if await self._users.set_user_mailing_time(
+                    user_id,
+                    TGNotifier.platform,
+                    selected_type,
+                    selected_day,
+                    time
+                ):
+                    text, keyboard = await self._make_mailing_choice(user_id)
+                    text += MES.Mailin_second_quest
+                else:
+                    text, keyboard = (MES.Update_Error, None)
                 await self._bot.send_message(
                     user_id, text, reply_markup=keyboard
                 )
+            else:
+                text = MES.Mailing_time_warning
+                await self._bot.send_message(user_id, text)
         else:
-            text = MES.TZ_warning
-            await self._bot.send_message(user_id, text)
-
-    async def _mailing_parse(self, message, user_id):
-        time = parse_mailing_time(message.text)
-        if time is not None:
+            self._user_inreract.pop(user_id)
             await self._bot.edit_message_reply_markup(
                 user_id, self._user_inreract[user_id]["msg"], None
             )
-            if self._user_inreract[user_id]["type"] == 3:
-                edit_func = self._users.set_user_today_time
-            else:
-                edit_func = self._users.set_user_tomorrow_time
-            self._user_inreract.pop(user_id)
-            # Привести Время к UTC из ЧП пользователя
-            user = await self._users.get_user_info(
-                user_id, TGNotifier.platform
-            )
-            if user is None:
-                await self._bot.send_message(user_id, MES.Error)
-            time = (time - user["timezone"]) % 24
-            # Записать результаты в БД
-            await edit_func(user_id, TGNotifier.platform, time)
-            text, keyboard = await self._make_mailing_choice(user_id)
-            text += MES.Mailin_second_quest
             await self._bot.send_message(
-                user_id, text, reply_markup=keyboard
+                user_id, MES.User_Error.format('/'+CMD_START)
             )
-        else:
-            text = MES.Mailing_time_warning
-            await self._bot.send_message(user_id, text)
 
-    async def _handle_admin_reply(self, message, user_id):
+    async def _handle_admin_reply(self, message):
         """
         Если админ отвечает на пересланное — отправить пользователю
         """
@@ -781,16 +918,22 @@ class TGNotifier(Notifier):
             if limit_count == 30:
                 await sleep(1)
                 limit_count = 0
-            try:
-                await self._bot.send_message(user["id"], user["text"], parse_mode=parse)
-            except (ApiTelegramException, aiohttpErrors) as e:
-                self._logger.info(f"Mailing error for Telegram user {user['id']}: {e}")
-            else:
-                self._logger.debug(
-                    f"Send mailing to Telegram user {user['id']}"
-                )
-            finally:
-                limit_count += 1
+            for attempt in range(3):
+                try:
+                    await self._bot.send_message(user["id"], user["text"], parse_mode=parse)
+                except (aiohttpErrors, TimeoutError, ConnectionResetError) as e:
+                    if attempt == 2:
+                        self._logger.error(f'Failed to send after 3 attempts: {e}')
+                    else:
+                        await sleep(2 ** attempt)  # 1, 2, 4                
+                except (ApiTelegramException) as e:
+                    self._logger.info(f"Mailing error for Telegram user {user['id']}: {e}")
+                else:
+                    self._logger.debug(
+                        f"Send mailing to Telegram user {user['id']}"
+                    )
+                    break
+            limit_count += 1
 
     @except_log
     async def post_to_channel(self, text: str):
@@ -800,7 +943,15 @@ class TGNotifier(Notifier):
         if len(text):
             parse = "Markdown"
             # Получаем Слово на день и публикуем
-            await self._bot.send_message(self._channel_name, text, parse_mode=parse)
+            for attempt in range(3):
+                try:
+                    await self._bot.send_message(self._channel_name, text, parse_mode=parse)
+                    break
+                except (aiohttpErrors, TimeoutError, ConnectionResetError) as e:
+                    if attempt == 2:
+                        self._logger.error(f'Failed to send after 3 attempts: {e}')
+                    else:
+                        await sleep(2 ** attempt)  # 1, 2, 4
 
     async def _make_mailing_choice(self, user_id: int):
         """
@@ -809,11 +960,12 @@ class TGNotifier(Notifier):
         text: str
         keyboard = None
         if user := await self._users.get_user_info(user_id, TGNotifier.platform):
+            mailing = await self._users.get_user_mailings(user_id, TGNotifier.platform)
             text = (
                 MES.Mailing_info
                 + make_timezone_info(user)
                 + "\n"
-                + make_mailing_info(user)
+                + make_mailing_info(user, mailing)
             )
             keyboard = InlineKeyboardMarkup(row_width=1)
             button_list = []
@@ -826,14 +978,20 @@ class TGNotifier(Notifier):
             else:
                 button_list.append(
                     InlineKeyboardButton(
-                        text=MES.Btn_td_time,
-                        callback_data=f"{BTN_ML_TIME_EDIT}{BTN_ML_TODAY}",
+                        text=MES.Btn_sing_type,
+                        callback_data=f"{BTN_ML_TIME_EDIT}{BTN_ML_TYPE_SIGN}",
                     )
                 )
                 button_list.append(
                     InlineKeyboardButton(
-                        text=MES.Btn_tm_time,
-                        callback_data=f"{BTN_ML_TIME_EDIT}{BTN_ML_TOMORROW}",
+                        text=MES.Btn_saint_type,
+                        callback_data=f"{BTN_ML_TIME_EDIT}{BTN_ML_TYPE_HOLY}",
+                    )
+                )
+                button_list.append(
+                    InlineKeyboardButton(
+                        text=MES.Btn_civil_type,
+                        callback_data=f"{BTN_ML_TIME_EDIT}{BTN_ML_TYPE_CIVIL}",
                     )
                 )
                 button_list.append(
@@ -846,5 +1004,5 @@ class TGNotifier(Notifier):
             )
             keyboard.add(*button_list)
         else:
-            text = MES.Error
+            text = MES.User_Error.format('/'+CMD_START)
         return text, keyboard

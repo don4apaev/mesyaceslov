@@ -9,6 +9,12 @@ class UserRepo(Protocol):
 
     async def get_channel_info(self, platform: int) -> dict | None: ...
 
+    async def get_user_mailings(self, user_id: int, platform: int) \
+        -> dict[str, dict[str, int | str | None]]: ...
+
+    async def get_channel_mailings(self, platform: int) \
+        -> dict[str, dict[str, int | str | None]]: ...
+    
     async def set_user_mailing(
         self, user_id: int, platform: int, mailing: bool
     ) -> bool: ...
@@ -19,25 +25,17 @@ class UserRepo(Protocol):
 
     async def set_channel_timezone(self, platform: int, timezone: int) -> bool: ...
 
-    async def set_user_today_time(
-        self, user_id: int, platform: int, today_time: int
+    async def set_user_mailing_time(
+        self, user_id: int, platform: int, content_type: str, day_type: str | None, hour_utc: int | None
     ) -> bool: ...
 
-    async def set_channel_today_time(self, platform: int, today_time: int) -> bool: ...
-
-    async def set_user_tomorrow_time(
-        self, user_id: int, platform: int, tomorrow_time: int
+    async def set_channel_mailing_time(
+        self, platform: int, content_type: str, day_type: str | None, hour_utc: int | None
     ) -> bool: ...
 
-    async def set_channel_tomorrow_time(self, platform: int, tomorrow_time: int) -> bool: ...
-
-    async def get_today_mailing_users(
-            self, platform: int, hour_utc: int
-            ) -> tuple: ...
-
-    async def get_tomorrow_mailing_users(
-            self, platform: int, hour_utc: int
-            ) -> tuple: ...
+    async def get_mailing_users(
+        self, platform: int, content_type: str, day_type: str, hour_utc: int
+    ) -> tuple: ...
 
     async def get_users(self, platform: int) -> tuple: ...
 

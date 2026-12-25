@@ -1,22 +1,9 @@
 from datetime import date
-from enum import Enum
 
+import domain.constants as CONST
 import domain.messages as MES
 from domain.calendar import get_creation_year, gregorian_to_julian
 from domain.errors import ZeroInDate
-
-
-class Days(Enum):
-    YESTERDAY = -1
-    TODAY = 0
-    TOMMOROW = 1
-    ERROR = 2
-
-
-class PlatformType(Enum):
-    VK = 0
-    TG = 1
-
 
 Cyril_numbers = {
     0: "",
@@ -48,7 +35,6 @@ Cyril_numbers = {
     800: "ѡ",
     900: "ц",
 }
-
 
 Ort_Mesyacy = {
     1: "января",
@@ -147,7 +133,7 @@ def make_timezone_info(user: dict) -> str:
     return MES.TZ_info.format(tz)
 
 
-def make_mailing_info(user: dict) -> str:
+def make_mailing_info(user: dict, mailing: dict) -> str:
     """
     Напечатать информацию о настройках рассылки пользователя
     """
@@ -156,17 +142,20 @@ def make_mailing_info(user: dict) -> str:
         text = MES.Mailing_info_off
     else:
         tz = user["timezone"]
-        if user["today"] is not None:
-            time = (user["today"] + tz) % 24
-            td = MES.Mailing_info_time_on.format(time, hours_ending(time))
-        else:
-            td = MES.Mailing_info_time_off
-        if user["tomorrow"] is not None:
-            time = (user["tomorrow"] + tz) % 24
-            tm = MES.Mailing_info_time_on.format(time, hours_ending(time))
-        else:
-            tm = MES.Mailing_info_time_off
-        text = MES.Mailing_info_on.format(td, tm)
+        mail_inf = ""
+        for cont_type in CONST.CONTENT_TYPES:
+            if mailing[cont_type]["hour_utc"] is not None:
+                time = (mailing[cont_type]["hour_utc"] + tz) % 24
+                mail_inf += MES.Mailing_info_time_on.format(
+                    mailing[cont_type]["content_type"],
+                    mailing[cont_type]["day_type"],
+                    time,
+                    hours_ending(time)
+                )
+            else:
+                mail_inf += MES.Mailing_info_time_off.format(
+                                mailing[cont_type]["content_type"])
+        text = MES.Mailing_info_on.format(mail_inf)
     return text
 
 
@@ -210,6 +199,7 @@ def _arab_to_cyril(number: int) -> str:
 
 
 def make_saints_post(
+        day_type: CONST.Days,
         post_date: date,
         holy: str,
         crowning: str,
@@ -220,7 +210,12 @@ def make_saints_post(
     """
     Сформировать пост для рассылки с церковными праздниками
     """
-    slovo = "Сегодня "
+    if day_type == CONST.Days.YESTERDAY:
+        slovo = "Вчера "
+    elif day_type == CONST.Days.TOMMOROW:
+        slovo = "Завтра "
+    else:
+        slovo = "Сегодня "
 
     # Формируем дату по старому стилю и записываем её
     old_date = gregorian_to_julian(post_date)
@@ -260,7 +255,7 @@ def make_saints_post(
 
 
 def make_sign_post(
-        post_date: date,
+        day_type: CONST.Days,
         day_name: str,
         holy: str,
         sign: str,
@@ -268,7 +263,13 @@ def make_sign_post(
     """
     Сформировать пост для рассылки с приметами
     """
-    slovo = f"Завтра *{day_name}*."
+    if day_type == CONST.Days.YESTERDAY:
+        slovo = "Вчера "
+    elif day_type == CONST.Days.TOMMOROW:
+        slovo = "Завтра "
+    else:
+        slovo = "Сегодня "
+    slovo += f"*{day_name}*."
     # Заполняем великие праздники
     if holy:
         slovo += f"\n\nВеликий праздник - *{holy}*!"
@@ -280,14 +281,35 @@ def make_sign_post(
 
 
 def make_civil_post(
+        day_type: CONST.Days,
         post_date: date,
         work: str,
-        civils: list,
-        ) -> tuple:
+        civils: tuple,
+        ) -> str:
     """
+    Сформировать пост для рассылки с гражданскими праздниками
     """
-    ...
-
+    if day_type == CONST.Days.YESTERDAY:
+        slovo = "Вчера "
+    elif day_type == CONST.Days.TOMMOROW:
+        slovo = "Завтра "
+    else:
+        slovo = "Сегодня "
+    # Заполняем рабочесть, и гражданские праздники, если есть
+    slovo += f"{Slav_Daysname[post_date.isoweekday()].capitalize()}, {work} день.\n"
+    if civils:
+        slovo += "\nОтмечаются: "
+        for civil in civils:
+            c_type, name = civil
+            if c_type:
+                slovo += "\n" + Znaki[6] + " " + c_type + ": " + name
+            else:
+                slovo += "\n" + Znaki[6] + " " + name
+    else:
+        slovo += "\nВ этот день ничего не отмечается."
+    
+    return slovo
+        
 
 def make_query_answer(
         query_date: date,
@@ -322,11 +344,10 @@ def make_query_answer(
         slovo += "."
 
     # Заполняем рабочесть, и гражданские праздники, если есть
-    slovo += f"\n\n{work} день."
+    slovo += f"\n\n{work.capitalize()} день."
     if civils:
         for civil in civils:
             c_type, name = civil
-            print(c_type, type(c_type), name, type(name))
             if c_type:
                 slovo += "\n" + Znaki[6] + " " + c_type + ": " + name
             else:

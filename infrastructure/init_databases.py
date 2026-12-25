@@ -39,18 +39,18 @@ async def init_users_db(db_path: Path, seed_dir: Path, logger: Logger, channels_
             await db.executescript(sql)
             await db.commit()
         if channels_list:
-            sql_channels_values: list[tuple[int, int, bool, None, int, None, None]] = []
-            sql_req = "SELECT type FROM users WHERE id=0"
+            sql_channels_values: list[tuple[int, int, bool, None, int,]] = []
+            sql_req = "SELECT platform FROM users WHERE id=0"
             cursor = await db.execute(sql_req)
-            channels_type = await cursor.fetchall()
-            channels_type = [c[0] for c in channels_type]
+            channels_platform = await cursor.fetchall()
+            channels_platform = [c[0] for c in channels_platform]
             for channel_platform in channels_list:
-                if channel_platform in channels_type:
+                if channel_platform in channels_platform:
                     continue
-                sql_channels_values.append((0, channel_platform, False, None, 3, None, None))
+                sql_channels_values.append((0, channel_platform, False, None, 3,))
             sql_req = (
-                            "INSERT INTO users (id, type, admin, mailing, timezone, today, tomorrow) "
-                            "VALUES (?, ?, ?, ?, ?, ?, ?)"
+                            "INSERT INTO users (id, platform, admin, mailing, timezone) "
+                            "VALUES (?, ?, ?, ?, ?)"
                         )
             await db.executemany(sql_req, sql_channels_values)
             await db.commit()

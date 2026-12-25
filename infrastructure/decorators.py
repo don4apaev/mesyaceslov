@@ -1,3 +1,4 @@
+from asyncio import TimeoutError
 from functools import wraps
 
 from aiohttp import ClientError as aiohttpErrors
@@ -23,8 +24,15 @@ def except_log(func):
             self._logger.exception(f'Exception in DB in <{func.__name__}>')
         except aiohttpErrors:
             self._logger.exception(f'Exception in aiohttp in <{func.__name__}>')
+        except TimeoutError:
+            self._logger.exception(
+                f'asyncio.TimeoutError exception in <{func.__name__}>'
+            )
+        except ConnectionResetError:
+            self._logger.exception(f'ConnectionResetError exception in <{func.__name__}>')
         except Exception:
             self._logger.exception(
                 f'Some undefined exception in <{func.__name__}>"'
             )
     return wrapper
+

@@ -1,8 +1,9 @@
 from datetime import datetime, timedelta, timezone
 from logging import Logger
 
+import domain.constants as CONST
 from domain.messages import Error
-from domain.models import Days, make_query_answer
+from domain.models import make_query_answer
 from domain.ports import DaysRepo, SignsRepo
 
 
@@ -12,12 +13,12 @@ class AnswerQuery:
         self._signs = signs
         self._logger = logger
 
-    async def execute(self, user: dict, day: Days) -> str:
+    async def execute(self, user: dict, day: CONST.Days) -> str:
         # Определяем дату пользователя
         date = datetime.now(timezone(timedelta(hours=user["timezone"]))).date()
-        if day == Days.YESTERDAY:
+        if day == CONST.Days.YESTERDAY:
             date = date - timedelta(days=1)
-        elif day == Days.TOMMOROW:
+        elif day == CONST.Days.TOMMOROW:
             date = date + timedelta(days=1)
         # Получаем данные по дню
         if len(day_info := await self._days.get_day_values(date)) == 0:
