@@ -494,16 +494,11 @@ class VKNotifier(Notifier):
         """
         Обработка команды CMD_TIMEZONE, кнопка BTN_TZ_CHANGE: - запросить и ожидать ввод
         """
-        message = (
-            await self._bot.api.request(
-                "messages.getByConversationMessageId",
-                {
-                    "peer_id": event.peer_id,
-                    "conversation_message_ids": event.conversation_message_id,
-                },
-            )
-        )["response"]["items"][0]
-        text = message["text"][: message["text"].rindex("\n")]
+        message = (await self._bot.api.messages.get_by_conversation_message_id(
+                        peer_id = event.peer_id,
+                        conversation_message_ids = event.conversation_message_id,
+                )).items[0]
+        text = message.text[: message.text.rindex("\n")]
         text += MES.TZ_quest
 
         keyboard = Keyboard(inline=True)
@@ -550,16 +545,11 @@ class VKNotifier(Notifier):
         Обработка команды CMD_MAILING, кнопка BTN_ML_TIME_EDIT, type BTN_ML_TYPE:
         запросить дальнейшие действия с рассылкой
         """
-        message = (
-            await self._bot.api.request(
-                "messages.getByConversationMessageId",
-                {
-                    "peer_id": event.peer_id,
-                    "conversation_message_ids": event.conversation_message_id,
-                },
-            )
-        )["response"]["items"][0]
-        text = message["text"][: message["text"].rindex("\n")]
+        message = (await self._bot.api.messages.get_by_conversation_message_id(
+                        peer_id = event.peer_id,
+                        conversation_message_ids = event.conversation_message_id,
+                )).items[0]
+        text = message.text[: message.text.rindex("\n")]
         text += MES.Mailing_type_first_quest.format(BTN_ML_TYPE[event.payload["type"]])
 
         keyboard = Keyboard(inline=True)
@@ -619,16 +609,11 @@ class VKNotifier(Notifier):
         Обработка команды CMD_MAILING, кнопка BTN_ML_DAY_SET:
         запросить и ожидать ввод вермя рассылки
         """
-        message = (
-            await self._bot.api.request(
-                "messages.getByConversationMessageId",
-                {
-                    "peer_id": event.peer_id,
-                    "conversation_message_ids": event.conversation_message_id,
-                },
-            )
-        )["response"]["items"][0]
-        text = message["text"][: message["text"].rindex("\n")]
+        message = (await self._bot.api.messages.get_by_conversation_message_id(
+                        peer_id = event.peer_id,
+                        conversation_message_ids = event.conversation_message_id,
+                )).items[0]
+        text = message.text[: message.text.rindex("\n")]
         text += MES.Mailing_time_first_quest.format(BTN_ML_TYPE[event.payload["type"]])
 
         keyboard = Keyboard(inline=True)
@@ -664,16 +649,11 @@ class VKNotifier(Notifier):
         Обработка команды CMD_MAILING, кнопка BTN_ML_TIME_SET, set BTN_ML_DAY:
         запросить и ожидать ввод вермя рассылки
         """
-        message = (
-            await self._bot.api.request(
-                "messages.getByConversationMessageId",
-                {
-                    "peer_id": event.peer_id,
-                    "conversation_message_ids": event.conversation_message_id,
-                },
-            )
-        )["response"]["items"][0]
-        text = message["text"][: message["text"].rindex("\n")]
+        message = (await self._bot.api.messages.get_by_conversation_message_id(
+                        peer_id = event.peer_id,
+                        conversation_message_ids = event.conversation_message_id,
+                )).items[0]
+        text = message.text[: message.text.rindex("\n")]
         text += MES.Mailing_time_second_quest.format(
             BTN_ML_TYPE[event.payload["type"]], BTN_ML_DAY[event.payload["set"]]
         )
@@ -718,22 +698,17 @@ class VKNotifier(Notifier):
         Обработка команды BTN_CANCEL:
         ничего не менять, прекратить диалог
         """
-        message = (
-            await self._bot.api.request(
-                "messages.getByConversationMessageId",
-                {
-                    "peer_id": event.peer_id,
-                    "conversation_message_ids": event.conversation_message_id,
-                },
-            )
-        )["response"]["items"][0]
+        message = (await self._bot.api.messages.get_by_conversation_message_id(
+                        peer_id = event.peer_id,
+                        conversation_message_ids = event.conversation_message_id,
+                )).items[0]
         if type(self._user_inreract.get(event.peer_id)) is dict:
             inter_type = self._user_inreract[event.peer_id]["type"]
             self._user_inreract.pop(event.peer_id)
         else:
             inter_type = None
         # Отредактировать сообщение - удалить часть с вопросом и кнопки
-        text = message["text"][: message["text"].rindex("\n")]
+        text = message.text[: message.text.rindex("\n")]
         await event.edit_message(text)
         # При старте спросить про рассылку
         if inter_type == 2:
@@ -783,21 +758,14 @@ class VKNotifier(Notifier):
             tz_num = parse_tz(message.text)
             if tz_num is not None:
                 # Убрать кнопку отмены и очистить хранилище
-                prev_m = (
-                    await self._bot.api.request(
-                        "messages.getByConversationMessageId",
-                        {
-                            "peer_id": user_id,
-                            "conversation_message_ids": self._user_inreract[
-                                user_id
-                            ]["msg"],
-                        },
-                    )
-                )["response"]["items"][0]
+                prev_m = (await self._bot.api.messages.get_by_conversation_message_id(
+                        peer_id = user_id,
+                        conversation_message_ids = self._user_inreract[user_id]["msg"],
+                )).items[0]
                 await self._bot.api.messages.edit(
-                    peer_id=user_id,
-                    message=prev_m["text"],
-                    message_id=prev_m["id"],
+                    peer_id=prev_m.peer_id,
+                    message=prev_m.text,
+                    cmid=prev_m.conversation_message_id,
                     keyboard=None,
                 )
                 inter_type = self._user_inreract[user_id]["type"]
@@ -828,33 +796,20 @@ class VKNotifier(Notifier):
                 await message.answer(text)
         else:
             self._user_inreract.pop(user_id)
-            await self._bot.api.messages.edit(
-                peer_id=user_id,
-                message=message.text,
-                conversation_message_id=self._user_inreract[user_id]["msg"],
-                keyboard=None,
-            )
             await message.answer(user_id, MES.User_Error.format('/'+CMD_START))
 
     async def _mailing_parse(self, message, user_id):
         if user := await self._users.get_user_info(user_id, VKNotifier.platform):
             time = parse_mailing_time(message.text)
             if time is not None:
-                prev_m = (
-                    await self._bot.api.request(
-                        "messages.getByConversationMessageId",
-                        {
-                            "peer_id": user_id,
-                            "conversation_message_ids": self._user_inreract[
-                                user_id
-                            ]["msg"],
-                        },
-                    )
-                )["response"]["items"][0]
+                prev_m = (await self._bot.api.messages.get_by_conversation_message_id(
+                        peer_id = user_id,
+                        conversation_message_ids = self._user_inreract[user_id]["msg"],
+                )).items[0]
                 await self._bot.api.messages.edit(
-                    peer_id=user_id,
-                    message=prev_m["text"],
-                    message_id=prev_m["id"],
+                    peer_id=prev_m.peer_id,
+                    message=prev_m.text,
+                    cmid=prev_m.conversation_message_id,
                     keyboard=None,
                 )
                 selected_type = self._user_inreract[user_id]["content"]
@@ -880,12 +835,6 @@ class VKNotifier(Notifier):
                 await message.answer(text)
         else:
             self._user_inreract.pop(user_id)
-            await self._bot.api.messages.edit(
-                peer_id=user_id,
-                message=message.text,
-                conversation_message_id=self._user_inreract[user_id]["msg"],
-                keyboard=None,
-            )
             await message.answer(user_id, MES.User_Error.format('/'+CMD_START))
 
     async def _handle_admin_reply(self, message, user_id):
